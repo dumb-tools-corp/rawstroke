@@ -3,6 +3,7 @@
 Fast native bidirectional converter and page renderer for handwritten note formats:
 
 - **Scrivano** (`.scrvn` — ZIP/Zstd protobuf: strokes, highlighters, shapes/ellipses/arrows, embedded PNGs, rich text boxes, paper ruling & dark paper)
+- **Stylus Labs Write** (`.svgz` / `.svg` — gzipped SVG with ribbon pen strokes, ruling/grid/dots/margin, embedded images, text)
 - **PDF** (`.pdf` — vector export via Cairo, import via Poppler-GLib)
 - **Xournal++** (`.xopp` — gzipped XML with ruling layer/native background, strokes, shapes, images, text)
 - **Rnote** (`.rnote` — gzipped JSON `EngineSnapshot` with brushstrokes, shapestrokes, textstrokes, bitmap images)
@@ -21,8 +22,9 @@ make install   # installs ~/.local/bin/scrvn2write
 ## Usage
 
 ```bash
-# Convert between any supported formats (.scrvn, .pdf, .xopp, .rnote)
+# Convert between any supported formats (.scrvn, .svgz, .pdf, .xopp, .rnote)
 scrvn2write convert "Note.scrvn" "Note.pdf"
+scrvn2write convert "Note.scrvn" "Note.svgz"
 scrvn2write convert "Note.scrvn" "Note.xopp" --xopp-ruling layer
 scrvn2write convert "Note.scrvn" "Note.rnote"
 scrvn2write convert "Note.pdf"   "Note.scrvn" --dpi 150

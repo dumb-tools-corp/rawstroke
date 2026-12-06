@@ -80,6 +80,7 @@ test_scrvn_xopp_rnote_pdf_roundtrip :: proc(t: ^testing.T) {
 	p_xopp, _  := filepath.join({tmp, "out.xopp"}, context.temp_allocator)
 	p_rnote, _ := filepath.join({tmp, "out.rnote"}, context.temp_allocator)
 	p_pdf, _   := filepath.join({tmp, "out.pdf"}, context.temp_allocator)
+	p_svgz, _  := filepath.join({tmp, "out.svgz"}, context.temp_allocator)
 
 	testing.expect(t, export_scrvn(&doc, p_scrvn))
 	d_scrvn, ok_s := read_scrvn(p_scrvn)
@@ -105,4 +106,10 @@ test_scrvn_xopp_rnote_pdf_roundtrip :: proc(t: ^testing.T) {
 	testing.expect(t, export_pdf(&doc, p_pdf))
 	d_pdf, ok_p := read_pdf(p_pdf, 96.0)
 	testing.expect(t, ok_p && len(d_pdf.pages) == 1 && len(d_pdf.pages[0].images) == 1)
+
+	testing.expect(t, export_write_svgz(&doc, p_svgz))
+	d_svgz, ok_w := read_write_svgz(p_svgz)
+	testing.expect(t, ok_w && len(d_svgz.pages) == 1)
+	testing.expect(t, len(d_svgz.pages[0].strokes) >= 3)
+	testing.expect(t, len(d_svgz.pages[0].texts) == 1)
 }
