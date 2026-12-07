@@ -50,14 +50,18 @@ set_rgba :: proc(cr: ^cairo_t, col: ColorRGBA) {
 
 // Render one Document page onto a Cairo context scaled so 1 unit in `cr` == `scale` output units
 // (for PDF: scale = PT_PER_U = 0.45 so output is in PDF points; for PNG: scale = width_px / page_w_u).
-render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale: f64, dark_override: bool, light_override: bool) {
+render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale: f64, dark_override: bool, light_override: bool, ocr_mode := false) {
 	if page_idx < 0 || page_idx >= len(doc.pages) do return
 	pg := &doc.pages[page_idx]
 	w_u, h_u := page_size_u(doc, page_idx)
 	pw := w_u * scale
 	ph := h_u * scale
 
-	paper_col, rule_col, margin_col, is_dark := resolve_paper_colors(doc.style, dark_override, light_override)
+	paper_col, rule_col, margin_col, is_dark := resolve_paper_colors(doc.style, dark_override, light_override || ocr_mode)
+	if ocr_mode {
+		paper_col = ColorRGBA{255, 255, 255, 255}
+		is_dark = false
+	}
 
 	// 1. Paper background
 	cairo_save(cr)
@@ -66,7 +70,8 @@ render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale:
 	cairo_fill(cr)
 	cairo_restore(cr)
 
-	// 2. Ruling / Grid / Dots / Margin
+	// 2. Ruling / Grid / Dots / Margin (skipped in --ocr mode so lines never intersect handwriting)
+	if !ocr_mode {
 	geo := compute_ruling(doc.style, w_u, h_u, context.temp_allocator)
 	if len(geo.h_lines) > 0 || len(geo.v_lines) > 0 {
 		cairo_save(cr)
@@ -108,6 +113,7 @@ render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale:
 		cairo_stroke(cr)
 		cairo_restore(cr)
 	}
+	}
 
 	// 3. Embedded Images
 	for im in pg.images {
@@ -143,9 +149,11 @@ render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale:
 	cairo_set_line_join(cr, .ROUND)
 	for sk in pg.strokes {
 		if len(sk.points) == 0 do continue
-		col := adapt_ink_color(sk.color, is_dark, light_override)
+		if ocr_mode && (sk.is_highlighter || sk.color.a < 140) do continue
+		col := ocr_mode ? ColorRGBA{0, 0, 0, 255} : adapt_ink_color(sk.color, is_dark, light_override)
 		set_rgba(cr, col)
-		cairo_set_line_width(cr, max(0.4, f64(sk.width) * scale))
+		min_w := ocr_mode ? 1.35 : 0.4
+		cairo_set_line_width(cr, max(min_w, f64(sk.width) * scale))
 		cairo_new_path(cr)
 		p0 := sk.points[0]
 		cairo_move_to(cr, f64(p0.x) * scale, f64(p0.y) * scale)
@@ -166,9 +174,9 @@ render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale:
 	cairo_set_line_cap(cr, .ROUND)
 	cairo_set_line_join(cr, .ROUND)
 	for sh in pg.shapes {
-		col := adapt_ink_color(sh.color, is_dark, light_override)
+		col := ocr_mode ? ColorRGBA{0, 0, 0, 255} : adapt_ink_color(sh.color, is_dark, light_override)
 		set_rgba(cr, col)
-		lw := max(0.5, f64(sh.width) * scale)
+		lw := max(ocr_mode ? 1.2 : 0.5, f64(sh.width) * scale)
 		cairo_set_line_width(cr, lw)
 
 		switch sh.kind {
@@ -221,7 +229,7 @@ render_page_to_cairo :: proc(cr: ^cairo_t, doc: ^Document, page_idx: int, scale:
 	for tb in pg.texts {
 		if len(tb.text) == 0 do continue
 		cairo_save(cr)
-		col := adapt_ink_color(tb.color, is_dark, light_override)
+		col := ocr_mode ? ColorRGBA{0, 0, 0, 255} : adapt_ink_color(tb.color, is_dark, light_override)
 		set_rgba(cr, col)
 
 		fam := strings.clone_to_cstring(len(tb.font_family) > 0 ? tb.font_family : "Sans", context.temp_allocator)
@@ -303,7 +311,7 @@ export_pdf :: proc(doc: ^Document, out_path: string, dark_override := false, lig
 }
 
 // Render a single page to PNG bytes in memory (scale_to = longest edge in pixels, e.g. 900 for OCR/previews).
-render_page_png_bytes :: proc(doc: ^Document, page_idx: int, scale_to: int, dark_override: bool, light_override: bool, allocator := context.allocator) -> ([]u8, bool) {
+render_page_png_bytes :: proc(doc: ^Document, page_idx: int, scale_to: int, dark_override: bool, light_override: bool, allocator := context.allocator, ocr_mode := false) -> ([]u8, bool) {
 	if page_idx < 0 || page_idx >= len(doc.pages) do return nil, false
 	w_u, h_u := page_size_u(doc, page_idx)
 	target := f64(max(64, scale_to))
@@ -320,7 +328,7 @@ render_page_png_bytes :: proc(doc: ^Document, page_idx: int, scale_to: int, dark
 	if cr == nil do return nil, false
 	defer cairo_destroy(cr)
 
-	render_page_to_cairo(cr, doc, page_idx, scale, dark_override, light_override)
+	render_page_to_cairo(cr, doc, page_idx, scale, dark_override, light_override, ocr_mode)
 	cairo_surface_flush(surf)
 
 	buf := make([dynamic]u8, 0, 16384, allocator)
@@ -333,7 +341,7 @@ render_page_png_bytes :: proc(doc: ^Document, page_idx: int, scale_to: int, dark
 	return buf[:], true
 }
 
-render_page_png_file :: proc(doc: ^Document, page_idx: int, out_path: string, scale_to: int, dark_override: bool, light_override: bool) -> bool {
+render_page_png_file :: proc(doc: ^Document, page_idx: int, out_path: string, scale_to: int, dark_override: bool, light_override: bool, ocr_mode := false) -> bool {
 	if page_idx < 0 || page_idx >= len(doc.pages) do return false
 	w_u, h_u := page_size_u(doc, page_idx)
 	target := f64(max(64, scale_to))
@@ -350,7 +358,7 @@ render_page_png_file :: proc(doc: ^Document, page_idx: int, out_path: string, sc
 	if cr == nil do return false
 	defer cairo_destroy(cr)
 
-	render_page_to_cairo(cr, doc, page_idx, scale, dark_override, light_override)
+	render_page_to_cairo(cr, doc, page_idx, scale, dark_override, light_override, ocr_mode)
 	cairo_surface_flush(surf)
 	c_out := strings.clone_to_cstring(out_path, context.temp_allocator)
 	return cairo_surface_write_to_png(surf, c_out) == .SUCCESS

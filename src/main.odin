@@ -20,22 +20,32 @@ Format :: enum {
 detect_format :: proc(path: string) -> Format {
 	ext := strings.to_lower(filepath.ext(path), context.temp_allocator)
 	switch ext {
-	case ".scrvn": return .Scrvn
-	case ".pdf":   return .Pdf
-	case ".xopp":  return .Xopp
-	case ".rnote": return .Rnote
-	case ".svgz", ".svg": return .WriteSvgz
+	case ".scrvn":
+		return .Scrvn
+	case ".pdf":
+		return .Pdf
+	case ".xopp":
+		return .Xopp
+	case ".rnote":
+		return .Rnote
+	case ".svgz", ".svg":
+		return .WriteSvgz
 	}
 	return .Unknown
 }
 
 load_document :: proc(path: string, dpi: f64) -> (doc: Document, ok: bool) {
 	switch detect_format(path) {
-	case .Scrvn:     return read_scrvn(path)
-	case .Pdf:       return read_pdf(path, dpi)
-	case .Xopp:      return read_xopp(path)
-	case .Rnote:     return read_rnote(path)
-	case .WriteSvgz: return read_write_svgz(path, dpi)
+	case .Scrvn:
+		return read_scrvn(path)
+	case .Pdf:
+		return read_pdf(path, dpi)
+	case .Xopp:
+		return read_xopp(path)
+	case .Rnote:
+		return read_rnote(path)
+	case .WriteSvgz:
+		return read_write_svgz(path, dpi)
 	case .Unknown:
 		// Sniff magic bytes: ZIP = .scrvn, %PDF = .pdf
 		raw, rerr := os.read_entire_file(path, context.temp_allocator)
@@ -47,16 +57,31 @@ load_document :: proc(path: string, dpi: f64) -> (doc: Document, ok: bool) {
 	return {}, false
 }
 
-save_document :: proc(doc: ^Document, out_path: string, target_override: Format, dpi: f64, xopp_ruling: string, dark_mode, light_mode: bool) -> bool {
+save_document :: proc(
+	doc: ^Document,
+	out_path: string,
+	target_override: Format,
+	dpi: f64,
+	xopp_ruling: string,
+	dark_mode, light_mode: bool,
+) -> bool {
 	fmt_out := target_override != .Unknown ? target_override : detect_format(out_path)
 	switch fmt_out {
-	case .Scrvn:     return export_scrvn(doc, out_path)
-	case .Pdf:       return export_pdf(doc, out_path, dark_mode, light_mode)
-	case .Xopp:      return export_xopp(doc, out_path, xopp_ruling, dark_mode, light_mode)
-	case .Rnote:     return export_rnote(doc, out_path, dark_mode, light_mode)
-	case .WriteSvgz: return export_write_svgz(doc, out_path, dpi, dark_mode, light_mode)
+	case .Scrvn:
+		return export_scrvn(doc, out_path)
+	case .Pdf:
+		return export_pdf(doc, out_path, dark_mode, light_mode)
+	case .Xopp:
+		return export_xopp(doc, out_path, xopp_ruling, dark_mode, light_mode)
+	case .Rnote:
+		return export_rnote(doc, out_path, dark_mode, light_mode)
+	case .WriteSvgz:
+		return export_write_svgz(doc, out_path, dpi, dark_mode, light_mode)
 	case .Unknown:
-		fmt.eprintfln("error: unsupported output extension for '%s' (expected .scrvn, .pdf, .xopp, .rnote, or .svgz)", out_path)
+		fmt.eprintfln(
+			"error: unsupported output extension for '%s' (expected .scrvn, .pdf, .xopp, .rnote, or .svgz)",
+			out_path,
+		)
 		return false
 	}
 	return false
@@ -64,7 +89,7 @@ save_document :: proc(doc: ^Document, out_path: string, target_override: Format,
 
 print_usage :: proc() {
 	fmt.println(
-`scrvn2write (Odin) - Bidirectional converter & renderer for .scrvn, .pdf, .xopp, .rnote, .svgz
+		`scrvn2write (Odin) - Bidirectional converter & renderer for .scrvn, .pdf, .xopp, .rnote, .svgz
 
 Usage:
   scrvn2write convert <input> <output> [options]
@@ -78,22 +103,30 @@ Options:
   --xopp-ruling <mode>        layer (default) or native
   --scale-to <px>             Longest edge in pixels for 'render' (default: 900)
   --dark-mode                 Force dark paper + light ink rendering
-  --light-mode, --ocr         Force light paper + dark ink (best for OCR)
+  --light-mode                Force light paper + dark ink rendering
+  --ocr                       Clean OCR mode: pure white paper, no grid/ruling/highlighters, solid black ink
   --version, -v               Print version
-  --help, -h                  Show this help`)
+  --help, -h                  Show this help`,
+	)
 }
 
 escape_json_minimal :: proc(s: string, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	for i in 0..<len(s) {
+	for i in 0 ..< len(s) {
 		ch := s[i]
 		switch ch {
-		case '"':  strings.write_string(&sb, "\\\"")
-		case '\\': strings.write_string(&sb, "\\\\")
-		case '\n': strings.write_string(&sb, "\\n")
-		case '\r': strings.write_string(&sb, "\\r")
-		case '\t': strings.write_string(&sb, "\\t")
-		case:      strings.write_byte(&sb, ch)
+		case '"':
+			strings.write_string(&sb, "\\\"")
+		case '\\':
+			strings.write_string(&sb, "\\\\")
+		case '\n':
+			strings.write_string(&sb, "\\n")
+		case '\r':
+			strings.write_string(&sb, "\\r")
+		case '\t':
+			strings.write_string(&sb, "\\t")
+		case:
+			strings.write_byte(&sb, ch)
 		}
 	}
 	return strings.to_string(sb)
@@ -123,6 +156,7 @@ main :: proc() {
 	out_path := ""
 	dark_mode := false
 	light_mode := false
+	ocr_mode := false
 	pos := make([dynamic]string, 0, 4, context.temp_allocator)
 
 	i := 1
@@ -161,7 +195,10 @@ main :: proc() {
 			}
 		case "--dark-mode":
 			dark_mode = true
-		case "--light-mode", "--ocr":
+		case "--light-mode":
+			light_mode = true
+		case "--ocr":
+			ocr_mode = true
 			light_mode = true
 		case:
 			append(&pos, a)
@@ -184,11 +221,16 @@ main :: proc() {
 		}
 		target: Format = .Unknown
 		switch cmd {
-		case "to-pdf":   target = .Pdf
-		case "to-xopp":  target = .Xopp
-		case "to-rnote": target = .Rnote
-		case "to-scrvn": target = .Scrvn
-		case "to-write": target = .WriteSvgz
+		case "to-pdf":
+			target = .Pdf
+		case "to-xopp":
+			target = .Xopp
+		case "to-rnote":
+			target = .Rnote
+		case "to-scrvn":
+			target = .Scrvn
+		case "to-write":
+			target = .WriteSvgz
 		}
 		if !save_document(&doc, out_file, target, dpi, xopp_ruling, dark_mode, light_mode) {
 			fmt.eprintfln("error: failed to write '%s'", out_file)
@@ -197,12 +239,19 @@ main :: proc() {
 		total_strokes, total_shapes, total_texts, total_imgs := 0, 0, 0, 0
 		for pg in doc.pages {
 			total_strokes += len(pg.strokes)
-			total_shapes  += len(pg.shapes)
-			total_texts   += len(pg.texts)
-			total_imgs    += len(pg.images)
+			total_shapes += len(pg.shapes)
+			total_texts += len(pg.texts)
+			total_imgs += len(pg.images)
 		}
-		fmt.printfln("[OK] %d pages, %d strokes, %d shapes, %d texts, %d images -> %s",
-			len(doc.pages), total_strokes, total_shapes, total_texts, total_imgs, out_file)
+		fmt.printfln(
+			"[OK] %d pages, %d strokes, %d shapes, %d texts, %d images -> %s",
+			len(doc.pages),
+			total_strokes,
+			total_shapes,
+			total_texts,
+			total_imgs,
+			out_file,
+		)
 
 	case "info":
 		if len(pos) < 1 {
@@ -217,9 +266,9 @@ main :: proc() {
 		total_strokes, total_shapes, total_texts, total_imgs := 0, 0, 0, 0
 		for pg in doc.pages {
 			total_strokes += len(pg.strokes)
-			total_shapes  += len(pg.shapes)
-			total_texts   += len(pg.texts)
-			total_imgs    += len(pg.images)
+			total_shapes += len(pg.shapes)
+			total_texts += len(pg.texts)
+			total_imgs += len(pg.images)
 		}
 		fmt.printfln(
 			"{{\"ok\":true,\"title\":\"%s\",\"pages\":%d,\"strokes\":%d,\"shapes\":%d,\"texts\":%d,\"images\":%d,\"widthMm\":%.2f,\"heightMm\":%.2f}}",
@@ -252,7 +301,9 @@ main :: proc() {
 
 	case "render":
 		if len(pos) < 1 || len(out_path) == 0 {
-			fmt.eprintln("error: usage: scrvn2write render <input> -p <page> -o <out.png> [--scale-to 900] [--ocr]")
+			fmt.eprintln(
+				"error: usage: scrvn2write render <input> -p <page> -o <out.png> [--scale-to 900] [--ocr]",
+			)
 			os.exit(2)
 		}
 		doc, ok := load_document(pos[0], dpi)
@@ -265,7 +316,7 @@ main :: proc() {
 			fmt.eprintfln("error: page %d out of range (1..%d)", page_num, len(doc.pages))
 			os.exit(2)
 		}
-		if !render_page_png_file(&doc, idx, out_path, scale_to, dark_mode, light_mode) {
+		if !render_page_png_file(&doc, idx, out_path, scale_to, dark_mode, light_mode, ocr_mode) {
 			fmt.eprintfln("error: failed rendering page %d to '%s'", page_num, out_path)
 			os.exit(1)
 		}
