@@ -104,6 +104,7 @@ fn C.cairo_set_source_surface(cr &C.cairo_t, surface &C.cairo_surface_t, x f64, 
 fn C.cairo_set_line_width(cr &C.cairo_t, width f64)
 fn C.cairo_set_line_cap(cr &C.cairo_t, line_cap int)
 fn C.cairo_set_line_join(cr &C.cairo_t, line_join int)
+fn C.cairo_set_dash(cr &C.cairo_t, dashes &f64, num_dashes int, offset f64)
 
 fn C.cairo_translate(cr &C.cairo_t, tx f64, ty f64)
 fn C.cairo_scale(cr &C.cairo_t, sx f64, sy f64)
@@ -111,14 +112,19 @@ fn C.cairo_rotate(cr &C.cairo_t, angle f64)
 
 fn C.cairo_new_path(cr &C.cairo_t)
 fn C.cairo_new_sub_path(cr &C.cairo_t)
+fn C.cairo_close_path(cr &C.cairo_t)
 fn C.cairo_move_to(cr &C.cairo_t, x f64, y f64)
 fn C.cairo_line_to(cr &C.cairo_t, x f64, y f64)
 fn C.cairo_rectangle(cr &C.cairo_t, x f64, y f64, width f64, height f64)
 fn C.cairo_arc(cr &C.cairo_t, xc f64, yc f64, radius f64, angle1 f64, angle2 f64)
 
 fn C.cairo_paint(cr &C.cairo_t)
+fn C.cairo_paint_with_alpha(cr &C.cairo_t, alpha f64)
 fn C.cairo_fill(cr &C.cairo_t)
+fn C.cairo_fill_preserve(cr &C.cairo_t)
 fn C.cairo_stroke(cr &C.cairo_t)
+fn C.cairo_stroke_preserve(cr &C.cairo_t)
+fn C.cairo_clip(cr &C.cairo_t)
 
 fn C.cairo_select_font_face(cr &C.cairo_t, family &char, slant int, weight int)
 fn C.cairo_set_font_size(cr &C.cairo_t, size f64)

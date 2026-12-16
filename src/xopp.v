@@ -399,7 +399,7 @@ fn read_xopp(path string) (Document, bool) {
 // =====================================================================
 
 @[direct_array_access]
-fn write_xopp_stroke(mut sb []u8, tool string, col ColorRGBA, width_pt f64, cap string, pts []Point) {
+fn write_xopp_stroke_ex(mut sb []u8, tool string, col ColorRGBA, width_pt f64, cap string, line_style StrokeStyle, fill_alpha int, pts []Point) {
 	if pts.len == 0 {
 		return
 	}
@@ -411,6 +411,15 @@ fn write_xopp_stroke(mut sb []u8, tool string, col ColorRGBA, width_pt f64, cap 
 	buf_push_f64_3(mut sb, if width_pt > 0.3 { width_pt } else { 0.3 })
 	buf_push_str(mut sb, '" capStyle="')
 	buf_push_str(mut sb, cap)
+	match line_style {
+		.dashed { buf_push_str(mut sb, '" style="dash') }
+		.dotted { buf_push_str(mut sb, '" style="dot') }
+		.solid {}
+	}
+	if fill_alpha > 0 {
+		buf_push_str(mut sb, '" fill="')
+		buf_push_int(mut sb, clamp_int(fill_alpha, 0, 255))
+	}
 	buf_push_str(mut sb, '">')
 	for i := 0; i < pts.len; i++ {
 		if i > 0 {
@@ -427,6 +436,59 @@ fn write_xopp_stroke(mut sb []u8, tool string, col ColorRGBA, width_pt f64, cap 
 		buf_push_f64_3(mut sb, f64(pts[0].y) * pt_per_u)
 	}
 	buf_push_str(mut sb, '</stroke>\n')
+}
+
+@[inline]
+fn write_xopp_stroke(mut sb []u8, tool string, col ColorRGBA, width_pt f64, cap string, pts []Point) {
+	write_xopp_stroke_ex(mut sb, tool, col, width_pt, cap, .solid, 0, pts)
+}
+
+fn write_xopp_fill(mut sb []u8, poly []Point, fill_col ColorRGBA, fill_style FillStyle, width_u f32) {
+	if fill_col.a == 0 || fill_style == .none || poly.len < 3 {
+		return
+	}
+	match fill_style {
+		.solid {
+			write_xopp_stroke_ex(mut sb, 'pen', fill_col, 0.3, 'round', .solid, int(fill_col.a),
+				poly)
+		}
+		.hachure, .cross_hatch, .zigzag {
+			spacing_u := math.max(8.0, f64(width_u) * 3.5)
+			segs := compute_hachure_lines(poly, spacing_u, -41.0, fill_style == .cross_hatch,
+				fill_style == .zigzag)
+			hlw := math.max(0.4, f64(width_u) * pt_per_u * 0.65)
+			for sg in segs {
+				write_xopp_stroke(mut sb, 'pen', fill_col, hlw, 'round', [sg[0], sg[1]])
+			}
+		}
+		.none {}
+	}
+}
+
+fn write_xopp_arrowhead(mut sb []u8, tip Point, angle f64, size_u f64, kind ArrowheadKind, col ColorRGBA, lw_pt f64) {
+	if kind == .none {
+		return
+	}
+	ad := build_arrowhead_draw(tip, angle, size_u, kind)
+	for st in ad.strokes {
+		write_xopp_stroke(mut sb, 'pen', col, lw_pt, 'round', st)
+	}
+	for poly in ad.filled_polys {
+		write_xopp_stroke_ex(mut sb, 'pen', col, lw_pt, 'round', .solid, int(col.a), poly)
+	}
+	for poly in ad.outline_polys {
+		write_xopp_stroke(mut sb, 'pen', col, lw_pt, 'round', poly)
+	}
+	for c in ad.filled_circles {
+		pts := sample_ellipse_points(f32(c[0] - c[2]), f32(c[1] - c[2]), f32(c[2] * 2.0),
+			f32(c[2] * 2.0), 0.0, 16)
+		write_xopp_stroke_ex(mut sb, 'pen', col, lw_pt, 'round', .solid, int(col.a), pts)
+	}
+	for c in ad.outline_circles {
+		pts := sample_ellipse_points(f32(c[0] - c[2]), f32(c[1] - c[2]), f32(c[2] * 2.0),
+			f32(c[2] * 2.0), 0.0, 16)
+		write_xopp_stroke(mut sb, 'pen', col, lw_pt, 'round', pts)
+	}
 }
 
 fn export_xopp(doc &Document, out_path string, ruling_mode string, dark_override bool, light_override bool) bool {
@@ -529,6 +591,9 @@ fn export_xopp(doc &Document, out_path string, ruling_mode string, dark_override
 			if sk.points.len == 0 {
 				continue
 			}
+			if sk.fill_color.a > 0 && sk.points.len >= 3 {
+				write_xopp_fill(mut sb, sk.points, sk.fill_color, sk.fill_style, sk.width)
+			}
 			col := adapt_ink_color(sk.color, is_dark, light_override)
 			tool := if sk.is_highlighter || col.a < 255 { 'highlighter' } else { 'pen' }
 			write_xopp_stroke(mut sb, tool, col, f64(sk.width) * pt_per_u, 'round', sk.points)
@@ -538,29 +603,45 @@ fn export_xopp(doc &Document, out_path string, ruling_mode string, dark_override
 			col := adapt_ink_color(sh.color, is_dark, light_override)
 			lw := f64(sh.width) * pt_per_u
 			match sh.kind {
-				.line {
-					write_xopp_stroke(mut sb, 'pen', col, lw, 'round', [sh.p0, sh.p1])
+				.line, .polyline {
+					pts := shape_path_points(&sh)
+					if pts.len >= 2 {
+						if sh.closed && sh.fill_color.a > 0 && pts.len >= 3 {
+							write_xopp_fill(mut sb, pts, sh.fill_color, sh.fill_style, sh.width)
+						}
+						write_xopp_stroke_ex(mut sb, 'pen', col, lw, 'round', sh.stroke_style,
+							0, pts)
+					}
 				}
 				.arrow {
-					write_xopp_stroke(mut sb, 'pen', col, lw, 'round', [sh.p0, sh.p1])
-					ang := math.atan2(f64(sh.p1.y - sh.p0.y), f64(sh.p1.x - sh.p0.x))
-					h2 := f64(sh.width) * 4.5
-					head := if h2 > 8.0 { h2 } else { 8.0 }
-					spread := 0.45
-					head_pts := [
-						Point{f32(f64(sh.p1.x) - head * math.cos(ang - spread)), f32(f64(sh.p1.y) - head * math.sin(ang - spread))},
-						sh.p1,
-						Point{f32(f64(sh.p1.x) - head * math.cos(ang + spread)), f32(f64(sh.p1.y) - head * math.sin(ang + spread))},
-					]
-					write_xopp_stroke(mut sb, 'pen', col, lw, 'round', head_pts)
+					pts := shape_path_points(&sh)
+					if pts.len >= 2 {
+						write_xopp_stroke_ex(mut sb, 'pen', col, lw, 'round', sh.stroke_style,
+							0, pts)
+						s_ah, e_ah := shape_effective_arrowheads(&sh)
+						h2 := f64(sh.width) * 4.5
+						head := if h2 > 8.0 { h2 } else { 8.0 }
+						if s_ah != .none {
+							ang0 := math.atan2(f64(pts[0].y - pts[1].y), f64(pts[0].x - pts[1].x))
+							write_xopp_arrowhead(mut sb, pts[0], ang0, head, s_ah, col, lw)
+						}
+						if e_ah != .none {
+							last := pts[pts.len - 1]
+							prev := pts[pts.len - 2]
+							ang1 := math.atan2(f64(last.y - prev.y), f64(last.x - prev.x))
+							write_xopp_arrowhead(mut sb, last, ang1, head, e_ah, col, lw)
+						}
+					}
 				}
-				.ellipse {
-					pts := sample_ellipse_points(sh.x, sh.y, sh.w, sh.h, sh.rotation, 48)
-					write_xopp_stroke(mut sb, 'pen', col, lw, 'round', pts)
-				}
-				.rectangle {
-					pts := sample_rect_points(sh.x, sh.y, sh.w, sh.h)
-					write_xopp_stroke(mut sb, 'pen', col, lw, 'round', pts)
+				.ellipse, .rectangle, .diamond {
+					poly := shape_outline_polygon(&sh)
+					if poly.len >= 3 {
+						if sh.fill_color.a > 0 && sh.fill_style != .none {
+							write_xopp_fill(mut sb, poly, sh.fill_color, sh.fill_style, sh.width)
+						}
+						write_xopp_stroke_ex(mut sb, 'pen', col, lw, 'round', sh.stroke_style,
+							0, poly)
+					}
 				}
 			}
 		}

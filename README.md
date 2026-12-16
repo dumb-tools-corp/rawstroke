@@ -6,7 +6,7 @@ Blazing-fast native bidirectional converter and page renderer for handwritten no
 - **Stylus Labs Write** (`.svgz` / `.svg` — gzipped SVG with ribbon pen strokes, ruling/grid/dots/margin, embedded images, text)
 - **PDF** (`.pdf` — vector export via Cairo, multi-threaded import via Poppler-GLib)
 - **Xournal++** (`.xopp` — gzipped XML with ruling layer/native background, strokes, shapes, images, text)
-- **Excalidraw** (`.excalidraw` — JSON canvas with freedraw strokes, lines, arrows, ellipses, rectangles, text, embedded images)
+- **Excalidraw** (`.excalidraw` — full v2 JSON canvas: freedraw with pressures/fills, lines, polylines, polygons, curved & elbowed multi-point arrows with all 11 arrowhead styles on both ends, ellipses, rectangles, diamonds, rounded corners, hachure/cross-hatch/zigzag/solid fills, dashed/dotted strokes, opacity, rotation, bound & aligned multiline text, flipped/rotated images, hyperlinks, frames, and infinite canvases)
 
 Also provides `info`, `text`, and `render` subcommands for direct integration with `dsearch` indexing, OCR, and previews.
 

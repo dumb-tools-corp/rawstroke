@@ -778,11 +778,21 @@ fn serialize_shape_pb(sh &Shape, default_ts u64) []u8 {
 			ln.write_point_field(1, sh.p1)
 			w.write_bytes(4, ln.buf)
 		}
+		.polyline {
+			pts := shape_path_points(sh)
+			mut ln := pb_writer_make(pts.len * 12 + 16)
+			for pt in pts {
+				ln.write_point_field(1, pt)
+			}
+			w.write_bytes(4, ln.buf)
+		}
 		.arrow {
 			w.write_varint(3, 2)
-			mut ln := pb_writer_make(32)
-			ln.write_point_field(1, sh.p0)
-			ln.write_point_field(1, sh.p1)
+			pts := shape_path_points(sh)
+			mut ln := pb_writer_make(pts.len * 12 + 16)
+			for pt in pts {
+				ln.write_point_field(1, pt)
+			}
 			w.write_bytes(6, ln.buf)
 		}
 		.ellipse {
@@ -794,9 +804,9 @@ fn serialize_shape_pb(sh &Shape, default_ts u64) []u8 {
 			}
 			w.write_bytes(5, el.buf)
 		}
-		.rectangle {
-			mut ln := pb_writer_make(64)
-			pts := sample_rect_points(sh.x, sh.y, sh.w, sh.h)
+		.rectangle, .diamond {
+			pts := shape_outline_polygon(sh)
+			mut ln := pb_writer_make(pts.len * 12 + 16)
 			for pt in pts {
 				ln.write_point_field(1, pt)
 			}
@@ -885,7 +895,25 @@ fn export_scrvn(mut doc Document, out_path string) bool {
 			}
 		}
 		for j in 0 .. pg.shapes.len {
-			pw.write_bytes(3, serialize_shape_pb(&pg.shapes[j], ts))
+			sh := &pg.shapes[j]
+			if sh.fill_color.a > 0 && sh.fill_style != .none
+				&& (sh.kind == .rectangle || sh.kind == .diamond || sh.kind == .ellipse
+				|| (sh.kind == .polyline && sh.closed)) {
+				poly := shape_outline_polygon(sh)
+				spacing := if sh.fill_style == .solid { f64(6.0) } else { f64(10.0) }
+				segs := compute_hachure_lines(poly, spacing, -41.0, sh.fill_style == .cross_hatch,
+					sh.fill_style == .zigzag)
+				for sg in segs {
+					sid++
+					h_sk := Stroke{
+						color:  sh.fill_color
+						width:  if sh.width > 1.0 { sh.width * 0.7 } else { f32(1.0) }
+						points: [sg[0], sg[1]]
+					}
+					pw.write_bytes(1, serialize_stroke_pb(&h_sk, sid, ts))
+				}
+			}
+			pw.write_bytes(3, serialize_shape_pb(sh, ts))
 		}
 		for j in 0 .. pg.texts.len {
 			pw.write_bytes(4, serialize_textbox_pb(&pg.texts[j], ts))

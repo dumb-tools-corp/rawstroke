@@ -99,6 +99,112 @@ fn set_rgba(cr &C.cairo_t, col ColorRGBA) {
 		f64(col.a) / 255.0)
 }
 
+fn cairo_set_stroke_style(cr &C.cairo_t, st StrokeStyle, lw f64) {
+	match st {
+		.solid {
+			C.cairo_set_dash(cr, unsafe { nil }, 0, 0.0)
+		}
+		.dashed {
+			mut d := [lw * 4.0 + 2.0, lw * 2.5 + 2.0]!
+			C.cairo_set_dash(cr, &d[0], 2, 0.0)
+		}
+		.dotted {
+			mut d := [0.1, lw * 2.5 + 1.5]!
+			C.cairo_set_dash(cr, &d[0], 2, 0.0)
+		}
+	}
+}
+
+fn cairo_trace_poly(cr &C.cairo_t, pts []Point, scale f64, close bool) {
+	if pts.len == 0 {
+		return
+	}
+	C.cairo_new_path(cr)
+	C.cairo_move_to(cr, f64(pts[0].x) * scale, f64(pts[0].y) * scale)
+	for i := 1; i < pts.len; i++ {
+		C.cairo_line_to(cr, f64(pts[i].x) * scale, f64(pts[i].y) * scale)
+	}
+	if close {
+		C.cairo_close_path(cr)
+	}
+}
+
+fn cairo_fill_poly(cr &C.cairo_t, poly []Point, fill_col ColorRGBA, fill_style FillStyle, lw f64, scale f64) {
+	if fill_col.a == 0 || fill_style == .none || poly.len < 3 {
+		return
+	}
+	C.cairo_save(cr)
+	C.cairo_set_dash(cr, unsafe { nil }, 0, 0.0)
+	set_rgba(cr, fill_col)
+	match fill_style {
+		.solid {
+			cairo_trace_poly(cr, poly, scale, true)
+			C.cairo_fill(cr)
+		}
+		.hachure, .cross_hatch, .zigzag {
+			spacing_u := math.max(8.0, (lw / scale) * 3.5)
+			segs := compute_hachure_lines(poly, spacing_u, -41.0, fill_style == .cross_hatch,
+				fill_style == .zigzag)
+			if segs.len > 0 {
+				hlw := math.max(0.5, lw * 0.65)
+				C.cairo_set_line_width(cr, hlw)
+				C.cairo_new_path(cr)
+				for sg in segs {
+					C.cairo_move_to(cr, f64(sg[0].x) * scale, f64(sg[0].y) * scale)
+					C.cairo_line_to(cr, f64(sg[1].x) * scale, f64(sg[1].y) * scale)
+				}
+				C.cairo_stroke(cr)
+			}
+		}
+		.none {}
+	}
+	C.cairo_restore(cr)
+}
+
+fn cairo_draw_arrowhead(cr &C.cairo_t, tip Point, angle f64, size_u f64, kind ArrowheadKind, col ColorRGBA, paper_col ColorRGBA, lw f64, scale f64) {
+	if kind == .none {
+		return
+	}
+	ad := build_arrowhead_draw(tip, angle, size_u, kind)
+	C.cairo_save(cr)
+	C.cairo_set_dash(cr, unsafe { nil }, 0, 0.0)
+	C.cairo_set_line_width(cr, lw)
+	for st in ad.strokes {
+		set_rgba(cr, col)
+		cairo_trace_poly(cr, st, scale, false)
+		C.cairo_stroke(cr)
+	}
+	for poly in ad.filled_polys {
+		set_rgba(cr, col)
+		cairo_trace_poly(cr, poly, scale, true)
+		C.cairo_fill_preserve(cr)
+		C.cairo_stroke(cr)
+	}
+	for poly in ad.outline_polys {
+		set_rgba(cr, paper_col)
+		cairo_trace_poly(cr, poly, scale, true)
+		C.cairo_fill_preserve(cr)
+		set_rgba(cr, col)
+		C.cairo_stroke(cr)
+	}
+	for c in ad.filled_circles {
+		set_rgba(cr, col)
+		C.cairo_new_path(cr)
+		C.cairo_arc(cr, c[0] * scale, c[1] * scale, c[2] * scale, 0.0, 2.0 * math.pi)
+		C.cairo_fill_preserve(cr)
+		C.cairo_stroke(cr)
+	}
+	for c in ad.outline_circles {
+		set_rgba(cr, paper_col)
+		C.cairo_new_path(cr)
+		C.cairo_arc(cr, c[0] * scale, c[1] * scale, c[2] * scale, 0.0, 2.0 * math.pi)
+		C.cairo_fill_preserve(cr)
+		set_rgba(cr, col)
+		C.cairo_stroke(cr)
+	}
+	C.cairo_restore(cr)
+}
+
 // Render one Document page onto a Cairo context scaled so 1 unit in `cr` == `scale` output units.
 @[direct_array_access]
 fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, dark_override bool, light_override bool, ocr_mode bool) {
@@ -203,10 +309,25 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 			dh := f64(im.h) * scale
 			if dw > 0 && dh > 0 {
 				C.cairo_save(cr)
-				C.cairo_translate(cr, dx, dy)
+				cx := dx + dw * 0.5
+				cy := dy + dh * 0.5
+				C.cairo_translate(cr, cx, cy)
+				if im.rotation != 0.0 && im.rotation != 360.0 {
+					C.cairo_rotate(cr, f64(im.rotation) * math.pi / 180.0)
+				}
+				sx := if im.scale_x < 0.0 { -1.0 } else { 1.0 }
+				sy := if im.scale_y < 0.0 { -1.0 } else { 1.0 }
+				if sx != 1.0 || sy != 1.0 {
+					C.cairo_scale(cr, sx, sy)
+				}
+				C.cairo_translate(cr, -dw * 0.5, -dh * 0.5)
 				C.cairo_scale(cr, dw / iw, dh / ih)
 				C.cairo_set_source_surface(cr, img_surf, 0, 0)
-				C.cairo_paint(cr)
+				if im.alpha < 255 {
+					C.cairo_paint_with_alpha(cr, f64(im.alpha) / 255.0)
+				} else {
+					C.cairo_paint(cr)
+				}
 				C.cairo_restore(cr)
 			}
 		}
@@ -230,6 +351,16 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 		}
 		if ocr_mode && (sk.is_highlighter || sk.color.a < 140) {
 			continue
+		}
+		if !ocr_mode && sk.fill_color.a > 0 && npts >= 3 {
+			if batch_open {
+				C.cairo_stroke(cr)
+				batch_open = false
+				cur_batch_pts = 0
+			}
+			fcol := adapt_ink_color(sk.fill_color, is_dark, light_override)
+			cairo_fill_poly(cr, sk.points, fcol, sk.fill_style, math.max(min_w, f64(sk.width) * scale),
+				scale)
 		}
 		col := if ocr_mode {
 			color_black
@@ -293,37 +424,48 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 		} else {
 			adapt_ink_color(sh.color, is_dark, light_override)
 		}
-		set_rgba(cr, col)
 		raw_lw := f64(sh.width) * scale
 		lw := if raw_lw > shape_min_w { raw_lw } else { shape_min_w }
-		C.cairo_set_line_width(cr, lw)
 
 		match sh.kind {
-			.line {
-				C.cairo_new_path(cr)
-				C.cairo_move_to(cr, f64(sh.p0.x) * scale, f64(sh.p0.y) * scale)
-				C.cairo_line_to(cr, f64(sh.p1.x) * scale, f64(sh.p1.y) * scale)
-				C.cairo_stroke(cr)
+			.line, .polyline {
+				pts := shape_path_points(&sh)
+				if pts.len >= 2 {
+					if !ocr_mode && sh.closed && sh.fill_color.a > 0 && pts.len >= 3 {
+						cairo_fill_poly(cr, pts, sh.fill_color, sh.fill_style, lw, scale)
+					}
+					set_rgba(cr, col)
+					C.cairo_set_line_width(cr, lw)
+					cairo_set_stroke_style(cr, sh.stroke_style, lw)
+					cairo_trace_poly(cr, pts, scale, sh.closed)
+					C.cairo_stroke(cr)
+				}
 			}
 			.arrow {
-				x0 := f64(sh.p0.x) * scale
-				y0 := f64(sh.p0.y) * scale
-				x1 := f64(sh.p1.x) * scale
-				y1 := f64(sh.p1.y) * scale
-				C.cairo_new_path(cr)
-				C.cairo_move_to(cr, x0, y0)
-				C.cairo_line_to(cr, x1, y1)
-				C.cairo_stroke(cr)
-				ang := math.atan2(y1 - y0, x1 - x0)
-				h1 := 6.0 * scale
-				h2 := lw * 4.5
-				head := if h1 > h2 { h1 } else { h2 }
-				spread := 0.45
-				C.cairo_new_path(cr)
-				C.cairo_move_to(cr, x1 - head * math.cos(ang - spread), y1 - head * math.sin(ang - spread))
-				C.cairo_line_to(cr, x1, y1)
-				C.cairo_line_to(cr, x1 - head * math.cos(ang + spread), y1 - head * math.sin(ang + spread))
-				C.cairo_stroke(cr)
+				pts := shape_path_points(&sh)
+				if pts.len >= 2 {
+					set_rgba(cr, col)
+					C.cairo_set_line_width(cr, lw)
+					cairo_set_stroke_style(cr, sh.stroke_style, lw)
+					cairo_trace_poly(cr, pts, scale, false)
+					C.cairo_stroke(cr)
+					s_ah, e_ah := shape_effective_arrowheads(&sh)
+					h1 := 6.0
+					h2 := (lw / scale) * 4.5
+					head_u := if h1 > h2 { h1 } else { h2 }
+					if s_ah != .none {
+						ang0 := math.atan2(f64(pts[0].y - pts[1].y), f64(pts[0].x - pts[1].x))
+						cairo_draw_arrowhead(cr, pts[0], ang0, head_u, s_ah, col, paper_col,
+							lw, scale)
+					}
+					if e_ah != .none {
+						last := pts[pts.len - 1]
+						prev := pts[pts.len - 2]
+						ang1 := math.atan2(f64(last.y - prev.y), f64(last.x - prev.x))
+						cairo_draw_arrowhead(cr, last, ang1, head_u, e_ah, col, paper_col, lw,
+							scale)
+					}
+				}
 			}
 			.ellipse {
 				rx := f64(sh.w) * 0.5 * scale
@@ -331,6 +473,25 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 				if rx > 0.1 && ry > 0.1 {
 					cx := (f64(sh.x) + f64(sh.w) * 0.5) * scale
 					cy := (f64(sh.y) + f64(sh.h) * 0.5) * scale
+					if !ocr_mode && sh.fill_color.a > 0 && sh.fill_style != .none {
+						if sh.fill_style == .solid {
+							C.cairo_save(cr)
+							C.cairo_translate(cr, cx, cy)
+							if sh.rotation != 0.0 && sh.rotation != 360.0 {
+								C.cairo_rotate(cr, f64(sh.rotation) * math.pi / 180.0)
+							}
+							C.cairo_scale(cr, rx, ry)
+							C.cairo_new_path(cr)
+							C.cairo_arc(cr, 0, 0, 1.0, 0, 2.0 * math.pi)
+							C.cairo_restore(cr)
+							set_rgba(cr, sh.fill_color)
+							C.cairo_fill(cr)
+						} else {
+							poly := sample_ellipse_points(sh.x, sh.y, sh.w, sh.h, sh.rotation,
+								48)
+							cairo_fill_poly(cr, poly, sh.fill_color, sh.fill_style, lw, scale)
+						}
+					}
 					C.cairo_save(cr)
 					C.cairo_translate(cr, cx, cy)
 					if sh.rotation != 0.0 && sh.rotation != 360.0 {
@@ -340,14 +501,24 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 					C.cairo_new_path(cr)
 					C.cairo_arc(cr, 0, 0, 1.0, 0, 2.0 * math.pi)
 					C.cairo_restore(cr)
+					set_rgba(cr, col)
+					C.cairo_set_line_width(cr, lw)
+					cairo_set_stroke_style(cr, sh.stroke_style, lw)
 					C.cairo_stroke(cr)
 				}
 			}
-			.rectangle {
-				C.cairo_new_path(cr)
-				C.cairo_rectangle(cr, f64(sh.x) * scale, f64(sh.y) * scale, f64(sh.w) * scale,
-					f64(sh.h) * scale)
-				C.cairo_stroke(cr)
+			.rectangle, .diamond {
+				poly := shape_outline_polygon(&sh)
+				if poly.len >= 3 {
+					if !ocr_mode && sh.fill_color.a > 0 && sh.fill_style != .none {
+						cairo_fill_poly(cr, poly, sh.fill_color, sh.fill_style, lw, scale)
+					}
+					set_rgba(cr, col)
+					C.cairo_set_line_width(cr, lw)
+					cairo_set_stroke_style(cr, sh.stroke_style, lw)
+					cairo_trace_poly(cr, poly, scale, true)
+					C.cairo_stroke(cr)
+				}
 			}
 		}
 	}
@@ -375,14 +546,25 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 		C.cairo_set_font_size(cr, font_px)
 
 		tx := f64(tb.x) * scale
-		mut ty := f64(tb.y) * scale + font_px
+		ty_top := f64(tb.y) * scale
 		max_w := f64(if tb.w > 20.0 { tb.w } else { f32(1000.0) }) * scale
-		line_h := font_px * 1.32
+		box_h := f64(if tb.h > 4.0 { tb.h } else { f32(40.0) }) * scale
+		lh_mult := if tb.line_height > 0.5 { f64(tb.line_height) } else { 1.32 }
+		line_h := font_px * lh_mult
 
+		if tb.rotation != 0.0 && tb.rotation != 360.0 {
+			cx := tx + max_w * 0.5
+			cy := ty_top + box_h * 0.5
+			C.cairo_translate(cr, cx, cy)
+			C.cairo_rotate(cr, f64(tb.rotation) * math.pi / 180.0)
+			C.cairo_translate(cr, -cx, -cy)
+		}
+
+		mut wrapped := []string{cap: 8}
 		paras := tb.text.split_into_lines()
 		for para in paras {
 			if para.trim_space().len == 0 {
-				ty += line_h
+				wrapped << ''
 				continue
 			}
 			words := para.fields()
@@ -392,19 +574,41 @@ fn render_page_to_cairo(cr &C.cairo_t, doc &Document, page_idx int, scale f64, d
 				mut ext := C.cairo_text_extents_t{}
 				C.cairo_text_extents(cr, &char(cand.str), &ext)
 				if cur.len > 0 && ext.x_advance > max_w {
-					C.cairo_move_to(cr, tx, ty)
-					C.cairo_show_text(cr, &char(cur.str))
-					ty += line_h
+					wrapped << cur
 					cur = word
 				} else {
 					cur = cand
 				}
 			}
 			if cur.len > 0 {
-				C.cairo_move_to(cr, tx, ty)
-				C.cairo_show_text(cr, &char(cur.str))
-				ty += line_h
+				wrapped << cur
 			}
+		}
+
+		total_h := f64(wrapped.len) * line_h
+		mut ty := ty_top + font_px
+		if tb.vertical_align == .middle && box_h > total_h {
+			ty = ty_top + (box_h - total_h) * 0.5 + font_px * 0.85
+		} else if tb.vertical_align == .bottom && box_h > total_h {
+			ty = ty_top + (box_h - total_h) + font_px * 0.85
+		}
+
+		for line in wrapped {
+			if line.len > 0 {
+				mut lx := tx
+				if tb.text_align != .left && tb.w > 20.0 {
+					mut ext := C.cairo_text_extents_t{}
+					C.cairo_text_extents(cr, &char(line.str), &ext)
+					if tb.text_align == .center {
+						lx = tx + (max_w - ext.x_advance) * 0.5
+					} else if tb.text_align == .right {
+						lx = tx + (max_w - ext.x_advance)
+					}
+				}
+				C.cairo_move_to(cr, lx, ty)
+				C.cairo_show_text(cr, &char(line.str))
+			}
+			ty += line_h
 		}
 		C.cairo_restore(cr)
 	}
@@ -515,6 +719,202 @@ struct PdfImgObj {
 	obj_id int
 }
 
+struct PdfLinkRect {
+	x0  f64
+	y0  f64
+	x1  f64
+	y1  f64
+	url string
+}
+
+fn pdf_set_alpha(mut pw PdfWriter, mut gs_objs map[u8]int, mut s []u8, cur_alpha u8, alpha u8) u8 {
+	if alpha == cur_alpha {
+		return cur_alpha
+	}
+	if alpha !in gs_objs {
+		gid := pw.alloc_obj()
+		pw.start_obj(gid)
+		mut a_buf := []u8{cap: 16}
+		buf_push_f64_3(mut a_buf, f64(alpha) / 255.0)
+		astr := a_buf.bytestr()
+		buf_push_str(mut pw.out, '<< /Type /ExtGState /CA ${astr} /ca ${astr} >>')
+		pw.end_obj()
+		gs_objs[alpha] = gid
+	}
+	buf_push_str(mut s, '/GS')
+	buf_push_int(mut s, int(alpha))
+	buf_push_str(mut s, ' gs\n')
+	return alpha
+}
+
+fn pdf_push_dash(mut s []u8, st StrokeStyle, lw f64) {
+	match st {
+		.solid {
+			buf_push_str(mut s, '[] 0 d\n')
+		}
+		.dashed {
+			s << `[`
+			buf_push_f64_2(mut s, lw * 4.0 + 2.0)
+			s << ` `
+			buf_push_f64_2(mut s, lw * 2.5 + 2.0)
+			buf_push_str(mut s, '] 0 d\n')
+		}
+		.dotted {
+			buf_push_str(mut s, '[0.1 ')
+			buf_push_f64_2(mut s, lw * 2.5 + 1.5)
+			buf_push_str(mut s, '] 0 d\n')
+		}
+	}
+}
+
+fn pdf_trace_poly(mut s []u8, pts []Point, ph_pt f64, close bool) {
+	if pts.len == 0 {
+		return
+	}
+	buf_push_f64_2(mut s, f64(pts[0].x) * pt_per_u)
+	s << ` `
+	buf_push_f64_2(mut s, ph_pt - f64(pts[0].y) * pt_per_u)
+	buf_push_str(mut s, ' m\n')
+	for i := 1; i < pts.len; i++ {
+		buf_push_f64_2(mut s, f64(pts[i].x) * pt_per_u)
+		s << ` `
+		buf_push_f64_2(mut s, ph_pt - f64(pts[i].y) * pt_per_u)
+		buf_push_str(mut s, ' l\n')
+	}
+	if close {
+		buf_push_str(mut s, 'h\n')
+	}
+}
+
+fn pdf_trace_circle(mut s []u8, cx f64, cy f64, r f64) {
+	k := r * 0.5522847498
+	buf_push_f64_2(mut s, cx + r)
+	s << ` `
+	buf_push_f64_2(mut s, cy)
+	buf_push_str(mut s, ' m ')
+	buf_push_f64_2(mut s, cx + r)
+	s << ` `
+	buf_push_f64_2(mut s, cy + k)
+	s << ` `
+	buf_push_f64_2(mut s, cx + k)
+	s << ` `
+	buf_push_f64_2(mut s, cy + r)
+	s << ` `
+	buf_push_f64_2(mut s, cx)
+	s << ` `
+	buf_push_f64_2(mut s, cy + r)
+	buf_push_str(mut s, ' c ')
+	buf_push_f64_2(mut s, cx - k)
+	s << ` `
+	buf_push_f64_2(mut s, cy + r)
+	s << ` `
+	buf_push_f64_2(mut s, cx - r)
+	s << ` `
+	buf_push_f64_2(mut s, cy + k)
+	s << ` `
+	buf_push_f64_2(mut s, cx - r)
+	s << ` `
+	buf_push_f64_2(mut s, cy)
+	buf_push_str(mut s, ' c ')
+	buf_push_f64_2(mut s, cx - r)
+	s << ` `
+	buf_push_f64_2(mut s, cy - k)
+	s << ` `
+	buf_push_f64_2(mut s, cx - k)
+	s << ` `
+	buf_push_f64_2(mut s, cy - r)
+	s << ` `
+	buf_push_f64_2(mut s, cx)
+	s << ` `
+	buf_push_f64_2(mut s, cy - r)
+	buf_push_str(mut s, ' c ')
+	buf_push_f64_2(mut s, cx + k)
+	s << ` `
+	buf_push_f64_2(mut s, cy - r)
+	s << ` `
+	buf_push_f64_2(mut s, cx + r)
+	s << ` `
+	buf_push_f64_2(mut s, cy - k)
+	s << ` `
+	buf_push_f64_2(mut s, cx + r)
+	s << ` `
+	buf_push_f64_2(mut s, cy)
+	buf_push_str(mut s, ' c\n')
+}
+
+fn pdf_fill_poly(mut pw PdfWriter, mut gs_objs map[u8]int, mut s []u8, cur_alpha u8, poly []Point, fill_col ColorRGBA, fill_style FillStyle, lw_pt f64, ph_pt f64) u8 {
+	if fill_col.a == 0 || fill_style == .none || poly.len < 3 {
+		return cur_alpha
+	}
+	next_a := pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, fill_col.a)
+	match fill_style {
+		.solid {
+			pdf_push_rgb_fill(mut s, fill_col)
+			pdf_trace_poly(mut s, poly, ph_pt, true)
+			buf_push_str(mut s, 'f\n')
+		}
+		.hachure, .cross_hatch, .zigzag {
+			spacing_u := math.max(8.0, (lw_pt / pt_per_u) * 3.5)
+			segs := compute_hachure_lines(poly, spacing_u, -41.0, fill_style == .cross_hatch,
+				fill_style == .zigzag)
+			if segs.len > 0 {
+				buf_push_str(mut s, '[] 0 d\n')
+				pdf_push_rgb_stroke(mut s, fill_col)
+				buf_push_f64_2(mut s, math.max(0.4, lw_pt * 0.65))
+				buf_push_str(mut s, ' w\n')
+				for sg in segs {
+					buf_push_f64_2(mut s, f64(sg[0].x) * pt_per_u)
+					s << ` `
+					buf_push_f64_2(mut s, ph_pt - f64(sg[0].y) * pt_per_u)
+					buf_push_str(mut s, ' m ')
+					buf_push_f64_2(mut s, f64(sg[1].x) * pt_per_u)
+					s << ` `
+					buf_push_f64_2(mut s, ph_pt - f64(sg[1].y) * pt_per_u)
+					buf_push_str(mut s, ' l\n')
+				}
+				buf_push_str(mut s, 'S\n')
+			}
+		}
+		.none {}
+	}
+	return next_a
+}
+
+fn pdf_draw_arrowhead(mut s []u8, tip Point, angle f64, size_u f64, kind ArrowheadKind, col ColorRGBA, paper_col ColorRGBA, lw_pt f64, ph_pt f64) {
+	if kind == .none {
+		return
+	}
+	ad := build_arrowhead_draw(tip, angle, size_u, kind)
+	buf_push_str(mut s, '[] 0 d\n')
+	pdf_push_rgb_stroke(mut s, col)
+	buf_push_f64_2(mut s, lw_pt)
+	buf_push_str(mut s, ' w\n')
+	for st in ad.strokes {
+		pdf_trace_poly(mut s, st, ph_pt, false)
+		buf_push_str(mut s, 'S\n')
+	}
+	for poly in ad.filled_polys {
+		pdf_push_rgb_fill(mut s, col)
+		pdf_trace_poly(mut s, poly, ph_pt, true)
+		buf_push_str(mut s, 'B\n')
+	}
+	for poly in ad.outline_polys {
+		pdf_push_rgb_fill(mut s, paper_col)
+		pdf_trace_poly(mut s, poly, ph_pt, true)
+		buf_push_str(mut s, 'B\n')
+	}
+	for c in ad.filled_circles {
+		pdf_push_rgb_fill(mut s, col)
+		pdf_trace_circle(mut s, c[0] * pt_per_u, ph_pt - c[1] * pt_per_u, c[2] * pt_per_u)
+		buf_push_str(mut s, 'B\n')
+	}
+	for c in ad.outline_circles {
+		pdf_push_rgb_fill(mut s, paper_col)
+		pdf_trace_circle(mut s, c[0] * pt_per_u, ph_pt - c[1] * pt_per_u, c[2] * pt_per_u)
+		buf_push_str(mut s, 'B\n')
+	}
+}
+
 @[direct_array_access]
 fn export_pdf(doc &Document, out_path string, dark_override bool, light_override bool) bool {
 	if doc.pages.len == 0 {
@@ -528,7 +928,9 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 	catalog_id := pw.alloc_obj()
 	pages_id := pw.alloc_obj()
 
-	// Standard Type1 fonts (F1=Helvetica, F2=Helvetica-Bold, F3=Helvetica-Oblique, F4=Helvetica-BoldOblique)
+	// Standard Type1 fonts:
+	// F1=Helvetica, F2=Helvetica-Bold, F3=Helvetica-Oblique, F4=Helvetica-BoldOblique
+	// F5=Courier (Monospace/Cascadia), F6=Times-Roman (Serif)
 	f1_id := pw.alloc_obj()
 	pw.start_obj(f1_id)
 	buf_push_str(mut pw.out, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
@@ -547,6 +949,16 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 	f4_id := pw.alloc_obj()
 	pw.start_obj(f4_id)
 	buf_push_str(mut pw.out, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>')
+	pw.end_obj()
+
+	f5_id := pw.alloc_obj()
+	pw.start_obj(f5_id)
+	buf_push_str(mut pw.out, '<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>')
+	pw.end_obj()
+
+	f6_id := pw.alloc_obj()
+	pw.start_obj(f6_id)
+	buf_push_str(mut pw.out, '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>')
 	pw.end_obj()
 
 	// Collect all distinct alpha levels used by translucent strokes/shapes (for /ExtGState)
@@ -697,6 +1109,9 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 			buf_push_str(mut s, ' l S\n')
 		}
 
+		mut link_annots := []PdfLinkRect{cap: 8}
+		mut cur_alpha := u8(255)
+
 		// 3. Embedded Images
 		for im in pg.images {
 			io := img_objs[im.name] or { continue }
@@ -705,15 +1120,51 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 			dh := f64(im.h) * pt_per_u
 			dy := ph_pt - (f64(im.y) * pt_per_u + dh)
 			if dw > 0 && dh > 0 {
-				buf_push_str(mut s, 'q ')
-				buf_push_f64_2(mut s, dw)
-				buf_push_str(mut s, ' 0 0 ')
-				buf_push_f64_2(mut s, dh)
-				s << ` `
-				buf_push_f64_2(mut s, dx)
-				s << ` `
-				buf_push_f64_2(mut s, dy)
-				buf_push_str(mut s, ' cm /')
+				if im.link.len > 0 {
+					link_annots << PdfLinkRect{dx, dy, dx + dw, dy + dh, im.link}
+				}
+				buf_push_str(mut s, 'q\n')
+				if im.alpha < 255 {
+					pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, im.alpha)
+				}
+				cx := dx + dw * 0.5
+				cy := dy + dh * 0.5
+				sx := if im.scale_x < 0.0 { -1.0 } else { 1.0 }
+				sy := if im.scale_y < 0.0 { -1.0 } else { 1.0 }
+				if (im.rotation != 0.0 && im.rotation != 360.0) || sx != 1.0 || sy != 1.0 {
+					rad := -f64(im.rotation) * math.pi / 180.0
+					cr := math.cos(rad)
+					sr := math.sin(rad)
+					buf_push_f64_4(mut s, cr * sx)
+					s << ` `
+					buf_push_f64_4(mut s, sr * sx)
+					s << ` `
+					buf_push_f64_4(mut s, -sr * sy)
+					s << ` `
+					buf_push_f64_4(mut s, cr * sy)
+					s << ` `
+					buf_push_f64_2(mut s, cx)
+					s << ` `
+					buf_push_f64_2(mut s, cy)
+					buf_push_str(mut s, ' cm\n')
+					buf_push_f64_2(mut s, dw)
+					buf_push_str(mut s, ' 0 0 ')
+					buf_push_f64_2(mut s, dh)
+					s << ` `
+					buf_push_f64_2(mut s, -dw * 0.5)
+					s << ` `
+					buf_push_f64_2(mut s, -dh * 0.5)
+					buf_push_str(mut s, ' cm /')
+				} else {
+					buf_push_f64_2(mut s, dw)
+					buf_push_str(mut s, ' 0 0 ')
+					buf_push_f64_2(mut s, dh)
+					s << ` `
+					buf_push_f64_2(mut s, dx)
+					s << ` `
+					buf_push_f64_2(mut s, dy)
+					buf_push_str(mut s, ' cm /')
+				}
 				buf_push_str(mut s, io.name)
 				buf_push_str(mut s, ' Do Q\n')
 			}
@@ -724,13 +1175,23 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 		mut batch_open := false
 		mut cur_col := ColorRGBA{}
 		mut cur_lw := f64(-1.0)
-		mut cur_alpha := u8(255)
 		mut cur_pts := 0
 
 		for sk in pg.strokes {
 			npts := sk.points.len
 			if npts == 0 {
 				continue
+			}
+			if sk.fill_color.a > 0 && npts >= 3 {
+				if batch_open {
+					buf_push_str(mut s, 'S\n')
+					batch_open = false
+					cur_pts = 0
+				}
+				raw_lw_f := f64(sk.width) * pt_per_u
+				cur_alpha = pdf_fill_poly(mut pw, mut gs_objs, mut s, cur_alpha, sk.points, sk.fill_color,
+					sk.fill_style, if raw_lw_f > 0.4 { raw_lw_f } else { 0.4 }, ph_pt)
+				cur_lw = -1.0
 			}
 			col := adapt_ink_color(sk.color, is_dark, light_override)
 			raw_lw := f64(sk.width) * pt_per_u
@@ -746,22 +1207,7 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 					batch_open = false
 					cur_pts = 0
 				}
-				if col.a != cur_alpha {
-					if col.a !in gs_objs {
-						gid := pw.alloc_obj()
-						pw.start_obj(gid)
-						mut a_buf := []u8{cap: 16}
-						buf_push_f64_3(mut a_buf, f64(col.a) / 255.0)
-						astr := a_buf.bytestr()
-						buf_push_str(mut pw.out, '<< /Type /ExtGState /CA ${astr} /ca ${astr} >>')
-						pw.end_obj()
-						gs_objs[col.a] = gid
-					}
-					buf_push_str(mut s, '/GS')
-					buf_push_int(mut s, int(col.a))
-					buf_push_str(mut s, ' gs\n')
-					cur_alpha = col.a
-				}
+				cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, col.a)
 				pdf_push_rgb_stroke(mut s, col)
 				buf_push_f64_2(mut s, lw)
 				buf_push_str(mut s, ' w\n')
@@ -801,61 +1247,91 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 		if batch_open {
 			buf_push_str(mut s, 'S\n')
 		}
-		if cur_alpha != 255 {
-			buf_push_str(mut s, '/GS255 gs\n')
-			cur_alpha = 255
-		}
+		cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, 255)
 
 		// 5. Shapes
 		for sh in pg.shapes {
 			col := adapt_ink_color(sh.color, is_dark, light_override)
 			raw_lw := f64(sh.width) * pt_per_u
 			lw := if raw_lw > 0.5 { raw_lw } else { 0.5 }
-			pdf_push_rgb_stroke(mut s, col)
-			buf_push_f64_2(mut s, lw)
-			buf_push_str(mut s, ' w\n')
+
+			if sh.link.len > 0 {
+				if sh.kind == .rectangle || sh.kind == .diamond || sh.kind == .ellipse {
+					lx0 := f64(sh.x) * pt_per_u
+					lw_pt := f64(sh.w) * pt_per_u
+					lh_pt := f64(sh.h) * pt_per_u
+					ly0 := ph_pt - (f64(sh.y) * pt_per_u + lh_pt)
+					link_annots << PdfLinkRect{lx0, ly0, lx0 + lw_pt, ly0 + lh_pt, sh.link}
+				} else {
+					pts_l := shape_path_points(&sh)
+					if pts_l.len >= 2 {
+						mut bx0 := f64(pts_l[0].x)
+						mut bx1 := bx0
+						mut by0 := f64(pts_l[0].y)
+						mut by1 := by0
+						for pt in pts_l {
+							if f64(pt.x) < bx0 {
+								bx0 = f64(pt.x)
+							}
+							if f64(pt.x) > bx1 {
+								bx1 = f64(pt.x)
+							}
+							if f64(pt.y) < by0 {
+								by0 = f64(pt.y)
+							}
+							if f64(pt.y) > by1 {
+								by1 = f64(pt.y)
+							}
+						}
+						link_annots << PdfLinkRect{bx0 * pt_per_u, ph_pt - by1 * pt_per_u, bx1 * pt_per_u, ph_pt - by0 * pt_per_u, sh.link}
+					}
+				}
+			}
 
 			match sh.kind {
-				.line {
-					buf_push_f64_2(mut s, f64(sh.p0.x) * pt_per_u)
-					s << ` `
-					buf_push_f64_2(mut s, ph_pt - f64(sh.p0.y) * pt_per_u)
-					buf_push_str(mut s, ' m ')
-					buf_push_f64_2(mut s, f64(sh.p1.x) * pt_per_u)
-					s << ` `
-					buf_push_f64_2(mut s, ph_pt - f64(sh.p1.y) * pt_per_u)
-					buf_push_str(mut s, ' l S\n')
+				.line, .polyline {
+					pts := shape_path_points(&sh)
+					if pts.len >= 2 {
+						if sh.closed && sh.fill_color.a > 0 && pts.len >= 3 {
+							cur_alpha = pdf_fill_poly(mut pw, mut gs_objs, mut s, cur_alpha, pts,
+								sh.fill_color, sh.fill_style, lw, ph_pt)
+						}
+						cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, col.a)
+						pdf_push_dash(mut s, sh.stroke_style, lw)
+						pdf_push_rgb_stroke(mut s, col)
+						buf_push_f64_2(mut s, lw)
+						buf_push_str(mut s, ' w\n')
+						pdf_trace_poly(mut s, pts, ph_pt, sh.closed)
+						buf_push_str(mut s, 'S\n')
+					}
 				}
 				.arrow {
-					x0 := f64(sh.p0.x) * pt_per_u
-					y0 := ph_pt - f64(sh.p0.y) * pt_per_u
-					x1 := f64(sh.p1.x) * pt_per_u
-					y1 := ph_pt - f64(sh.p1.y) * pt_per_u
-					buf_push_f64_2(mut s, x0)
-					s << ` `
-					buf_push_f64_2(mut s, y0)
-					buf_push_str(mut s, ' m ')
-					buf_push_f64_2(mut s, x1)
-					s << ` `
-					buf_push_f64_2(mut s, y1)
-					buf_push_str(mut s, ' l S\n')
-					ang := math.atan2(y1 - y0, x1 - x0)
-					h1 := 6.0 * pt_per_u
-					h2 := lw * 4.5
-					head := if h1 > h2 { h1 } else { h2 }
-					spread := 0.45
-					buf_push_f64_2(mut s, x1 - head * math.cos(ang - spread))
-					s << ` `
-					buf_push_f64_2(mut s, y1 - head * math.sin(ang - spread))
-					buf_push_str(mut s, ' m ')
-					buf_push_f64_2(mut s, x1)
-					s << ` `
-					buf_push_f64_2(mut s, y1)
-					buf_push_str(mut s, ' l ')
-					buf_push_f64_2(mut s, x1 - head * math.cos(ang + spread))
-					s << ` `
-					buf_push_f64_2(mut s, y1 - head * math.sin(ang + spread))
-					buf_push_str(mut s, ' l S\n')
+					pts := shape_path_points(&sh)
+					if pts.len >= 2 {
+						cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, col.a)
+						pdf_push_dash(mut s, sh.stroke_style, lw)
+						pdf_push_rgb_stroke(mut s, col)
+						buf_push_f64_2(mut s, lw)
+						buf_push_str(mut s, ' w\n')
+						pdf_trace_poly(mut s, pts, ph_pt, false)
+						buf_push_str(mut s, 'S\n')
+						s_ah, e_ah := shape_effective_arrowheads(&sh)
+						h1 := 6.0
+						h2 := (lw / pt_per_u) * 4.5
+						head_u := if h1 > h2 { h1 } else { h2 }
+						if s_ah != .none {
+							ang0 := math.atan2(f64(pts[0].y - pts[1].y), f64(pts[0].x - pts[1].x))
+							pdf_draw_arrowhead(mut s, pts[0], ang0, head_u, s_ah, col, paper_col,
+								lw, ph_pt)
+						}
+						if e_ah != .none {
+							last := pts[pts.len - 1]
+							prev := pts[pts.len - 2]
+							ang1 := math.atan2(f64(last.y - prev.y), f64(last.x - prev.x))
+							pdf_draw_arrowhead(mut s, last, ang1, head_u, e_ah, col, paper_col,
+								lw, ph_pt)
+						}
+					}
 				}
 				.ellipse {
 					rx := f64(sh.w) * 0.5 * pt_per_u
@@ -863,9 +1339,26 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 					if rx > 0.1 && ry > 0.1 {
 						cx := (f64(sh.x) + f64(sh.w) * 0.5) * pt_per_u
 						cy := ph_pt - (f64(sh.y) + f64(sh.h) * 0.5) * pt_per_u
+						if sh.fill_color.a > 0 && sh.fill_style != .none
+							&& sh.fill_style != .solid {
+							poly := sample_ellipse_points(sh.x, sh.y, sh.w, sh.h, sh.rotation,
+								48)
+							cur_alpha = pdf_fill_poly(mut pw, mut gs_objs, mut s, cur_alpha, poly,
+								sh.fill_color, sh.fill_style, lw, ph_pt)
+						}
 						k_bez := 0.5522847498
 						kx := rx * k_bez
 						ky := ry * k_bez
+						solid_fill := sh.fill_color.a > 0 && sh.fill_style == .solid
+						if solid_fill {
+							cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, sh.fill_color.a)
+							pdf_push_rgb_fill(mut s, sh.fill_color)
+						}
+						cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, col.a)
+						pdf_push_dash(mut s, sh.stroke_style, lw)
+						pdf_push_rgb_stroke(mut s, col)
+						buf_push_f64_2(mut s, lw)
+						buf_push_str(mut s, ' w\n')
 						buf_push_str(mut s, 'q ')
 						if sh.rotation != 0.0 && sh.rotation != 360.0 {
 							rad := -f64(sh.rotation) * math.pi / 180.0
@@ -932,25 +1425,33 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 						buf_push_f64_2(mut s, -ky)
 						s << ` `
 						buf_push_f64_2(mut s, rx)
-						buf_push_str(mut s, ' 0 c S Q\n')
+						if solid_fill {
+							buf_push_str(mut s, ' 0 c B Q\n')
+						} else {
+							buf_push_str(mut s, ' 0 c S Q\n')
+						}
 					}
 				}
-				.rectangle {
-					rx := f64(sh.x) * pt_per_u
-					rw := f64(sh.w) * pt_per_u
-					rh := f64(sh.h) * pt_per_u
-					ry := ph_pt - (f64(sh.y) * pt_per_u + rh)
-					buf_push_f64_2(mut s, rx)
-					s << ` `
-					buf_push_f64_2(mut s, ry)
-					s << ` `
-					buf_push_f64_2(mut s, rw)
-					s << ` `
-					buf_push_f64_2(mut s, rh)
-					buf_push_str(mut s, ' re S\n')
+				.rectangle, .diamond {
+					poly := shape_outline_polygon(&sh)
+					if poly.len >= 3 {
+						if sh.fill_color.a > 0 && sh.fill_style != .none {
+							cur_alpha = pdf_fill_poly(mut pw, mut gs_objs, mut s, cur_alpha, poly,
+								sh.fill_color, sh.fill_style, lw, ph_pt)
+						}
+						cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, col.a)
+						pdf_push_dash(mut s, sh.stroke_style, lw)
+						pdf_push_rgb_stroke(mut s, col)
+						buf_push_f64_2(mut s, lw)
+						buf_push_str(mut s, ' w\n')
+						pdf_trace_poly(mut s, poly, ph_pt, true)
+						buf_push_str(mut s, 'S\n')
+					}
 				}
 			}
 		}
+		buf_push_str(mut s, '[] 0 d\n')
+		cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, 255)
 
 		// 6. Text boxes
 		for tb in pg.texts {
@@ -958,9 +1459,16 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 				continue
 			}
 			col := adapt_ink_color(tb.color, is_dark, light_override)
+			cur_alpha = pdf_set_alpha(mut pw, mut gs_objs, mut s, cur_alpha, col.a)
 			pdf_push_rgb_fill(mut s, col)
 			fsz := f64(if tb.font_size > 1.0 { tb.font_size } else { f32(14.0) })
-			fname := if tb.font_weight >= 600 && tb.italic {
+			fam_low := tb.font_family.to_lower()
+			fname := if tb.ex_font_family == 3 || fam_low.contains('mono')
+				|| fam_low.contains('courier') || fam_low.contains('cascadia') {
+				'/F5'
+			} else if fam_low.contains('serif') || fam_low.contains('times') {
+				'/F6'
+			} else if tb.font_weight >= 600 && tb.italic {
 				'/F4'
 			} else if tb.font_weight >= 600 {
 				'/F2'
@@ -970,18 +1478,70 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 				'/F1'
 			}
 			tx := f64(tb.x) * pt_per_u
-			mut ty := ph_pt - (f64(tb.y) * pt_per_u + fsz)
-			line_h := fsz * 1.32
+			tw_pt := f64(if tb.w > 4.0 { tb.w } else { f32(400.0) }) * pt_per_u
+			th_pt := f64(if tb.h > 4.0 { tb.h } else { f32(40.0) }) * pt_per_u
+			ty_top_pt := ph_pt - f64(tb.y) * pt_per_u
+			lh_mult := if tb.line_height > 0.5 { f64(tb.line_height) } else { 1.32 }
+			line_h := fsz * lh_mult
 
+			if tb.link.len > 0 {
+				link_annots << PdfLinkRect{tx, ty_top_pt - th_pt, tx + tw_pt, ty_top_pt, tb.link}
+			}
+
+			lines := tb.text.split_into_lines()
+			total_h := f64(lines.len) * line_h
+			mut ty := ty_top_pt - fsz
+			if tb.vertical_align == .middle && th_pt > total_h {
+				ty = ty_top_pt - (th_pt - total_h) * 0.5 - fsz * 0.85
+			} else if tb.vertical_align == .bottom && th_pt > total_h {
+				ty = ty_top_pt - (th_pt - total_h) - fsz * 0.85
+			}
+
+			has_rot := tb.rotation != 0.0 && tb.rotation != 360.0
+			if has_rot {
+				cx := tx + tw_pt * 0.5
+				cy := ty_top_pt - th_pt * 0.5
+				rad := -f64(tb.rotation) * math.pi / 180.0
+				cr := math.cos(rad)
+				sr := math.sin(rad)
+				buf_push_str(mut s, 'q 1 0 0 1 ')
+				buf_push_f64_2(mut s, cx)
+				s << ` `
+				buf_push_f64_2(mut s, cy)
+				buf_push_str(mut s, ' cm ')
+				buf_push_f64_4(mut s, cr)
+				s << ` `
+				buf_push_f64_4(mut s, sr)
+				s << ` `
+				buf_push_f64_4(mut s, -sr)
+				s << ` `
+				buf_push_f64_4(mut s, cr)
+				buf_push_str(mut s, ' 0 0 cm 1 0 0 1 ')
+				buf_push_f64_2(mut s, -cx)
+				s << ` `
+				buf_push_f64_2(mut s, -cy)
+				buf_push_str(mut s, ' cm\n')
+			}
+
+			char_w_est := if fname == '/F5' { fsz * 0.60 } else { fsz * 0.52 }
 			buf_push_str(mut s, 'BT ')
 			buf_push_str(mut s, fname)
 			s << ` `
 			buf_push_f64_2(mut s, fsz)
 			buf_push_str(mut s, ' Tf\n')
-			for line in tb.text.split_into_lines() {
+			for line in lines {
 				if line.trim_space().len > 0 {
+					mut lx := tx
+					if tb.text_align != .left && tb.w > 10.0 {
+						est_w := f64(line.len) * char_w_est
+						if tb.text_align == .center {
+							lx = tx + math.max(0.0, (tw_pt - est_w) * 0.5)
+						} else if tb.text_align == .right {
+							lx = tx + math.max(0.0, tw_pt - est_w)
+						}
+					}
 					buf_push_str(mut s, '1 0 0 1 ')
-					buf_push_f64_2(mut s, tx)
+					buf_push_f64_2(mut s, lx)
 					s << ` `
 					buf_push_f64_2(mut s, ty)
 					buf_push_str(mut s, ' Tm ')
@@ -991,6 +1551,29 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 				ty -= line_h
 			}
 			buf_push_str(mut s, 'ET\n')
+			if has_rot {
+				buf_push_str(mut s, 'Q\n')
+			}
+		}
+
+		// Emit clickable Link annotation objects for this page
+		mut annot_ids := []int{cap: link_annots.len}
+		for la in link_annots {
+			aid := pw.alloc_obj()
+			annot_ids << aid
+			pw.start_obj(aid)
+			buf_push_str(mut pw.out, '<< /Type /Annot /Subtype /Link /Rect [')
+			buf_push_f64_2(mut pw.out, la.x0)
+			pw.out << ` `
+			buf_push_f64_2(mut pw.out, la.y0)
+			pw.out << ` `
+			buf_push_f64_2(mut pw.out, la.x1)
+			pw.out << ` `
+			buf_push_f64_2(mut pw.out, la.y1)
+			buf_push_str(mut pw.out, '] /Border [0 0 0] /A << /S /URI /URI ')
+			pdf_push_text_str(mut pw.out, la.url)
+			buf_push_str(mut pw.out, ' >> >>')
+			pw.end_obj()
 		}
 
 		// Compress page content stream with fast FlateDecode (level 1)
@@ -1020,7 +1603,16 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 		buf_push_f64_2(mut pw.out, ph_pt)
 		buf_push_str(mut pw.out, '] /Contents ')
 		buf_push_int(mut pw.out, content_id)
-		buf_push_str(mut pw.out, ' 0 R /Resources << /Font << /F1 ')
+		buf_push_str(mut pw.out, ' 0 R')
+		if annot_ids.len > 0 {
+			buf_push_str(mut pw.out, ' /Annots [')
+			for aid in annot_ids {
+				buf_push_int(mut pw.out, aid)
+				buf_push_str(mut pw.out, ' 0 R ')
+			}
+			buf_push_str(mut pw.out, ']')
+		}
+		buf_push_str(mut pw.out, ' /Resources << /Font << /F1 ')
 		buf_push_int(mut pw.out, f1_id)
 		buf_push_str(mut pw.out, ' 0 R /F2 ')
 		buf_push_int(mut pw.out, f2_id)
@@ -1028,6 +1620,10 @@ fn export_pdf(doc &Document, out_path string, dark_override bool, light_override
 		buf_push_int(mut pw.out, f3_id)
 		buf_push_str(mut pw.out, ' 0 R /F4 ')
 		buf_push_int(mut pw.out, f4_id)
+		buf_push_str(mut pw.out, ' 0 R /F5 ')
+		buf_push_int(mut pw.out, f5_id)
+		buf_push_str(mut pw.out, ' 0 R /F6 ')
+		buf_push_int(mut pw.out, f6_id)
 		buf_push_str(mut pw.out, ' 0 R >>')
 		if gs_objs.len > 0 {
 			buf_push_str(mut pw.out, ' /ExtGState <<')

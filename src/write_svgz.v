@@ -1117,6 +1117,167 @@ fn write_svgz_stroke(mut sb []u8, pts_u []Point, col ColorRGBA, width_u f32, s f
 	buf_push_str(mut sb, '" />\n')
 }
 
+fn write_svgz_path_d(mut sb []u8, pts []Point, s f64, close bool) {
+	if pts.len == 0 {
+		return
+	}
+	sb << `M`
+	buf_push_f64_2(mut sb, f64(pts[0].x) * s)
+	sb << ` `
+	buf_push_f64_2(mut sb, f64(pts[0].y) * s)
+	for i := 1; i < pts.len; i++ {
+		buf_push_str(mut sb, ' L')
+		buf_push_f64_2(mut sb, f64(pts[i].x) * s)
+		sb << ` `
+		buf_push_f64_2(mut sb, f64(pts[i].y) * s)
+	}
+	if close {
+		buf_push_str(mut sb, ' Z')
+	}
+}
+
+fn write_svgz_stroked_path(mut sb []u8, pts []Point, col ColorRGBA, width_u f32, st StrokeStyle, fill_col ColorRGBA, close bool, s f64) {
+	if pts.len < 2 {
+		return
+	}
+	wpx := math.max(0.5, f64(width_u) * s)
+	buf_push_str(mut sb, '    <path fill="')
+	if fill_col.a > 0 {
+		buf_push_color_rgb(mut sb, fill_col)
+		if fill_col.a < 255 {
+			buf_push_str(mut sb, '" fill-opacity="')
+			buf_push_f64_3(mut sb, f64(fill_col.a) / 255.0)
+		}
+	} else {
+		buf_push_str(mut sb, 'none')
+	}
+	buf_push_str(mut sb, '" stroke="')
+	buf_push_color_rgb(mut sb, col)
+	if col.a < 255 {
+		buf_push_str(mut sb, '" stroke-opacity="')
+		buf_push_f64_3(mut sb, f64(col.a) / 255.0)
+	}
+	buf_push_str(mut sb, '" stroke-width="')
+	buf_push_f64_2(mut sb, wpx)
+	buf_push_str(mut sb, '" stroke-linecap="round" stroke-linejoin="round"')
+	match st {
+		.dashed {
+			buf_push_str(mut sb, ' stroke-dasharray="')
+			buf_push_f64_1(mut sb, wpx * 4.0 + 2.0)
+			sb << `,`
+			buf_push_f64_1(mut sb, wpx * 2.5 + 2.0)
+			sb << `"`
+		}
+		.dotted {
+			buf_push_str(mut sb, ' stroke-dasharray="0.1,')
+			buf_push_f64_1(mut sb, wpx * 2.5 + 1.5)
+			sb << `"`
+		}
+		.solid {}
+	}
+	buf_push_str(mut sb, ' d="')
+	write_svgz_path_d(mut sb, pts, s, close)
+	buf_push_str(mut sb, '" />\n')
+}
+
+fn write_svgz_fill(mut sb []u8, poly []Point, fill_col ColorRGBA, fill_style FillStyle, width_u f32, s f64) {
+	if fill_col.a == 0 || fill_style == .none || poly.len < 3 {
+		return
+	}
+	match fill_style {
+		.solid {
+			buf_push_str(mut sb, '    <path fill="')
+			buf_push_color_rgb(mut sb, fill_col)
+			if fill_col.a < 255 {
+				buf_push_str(mut sb, '" fill-opacity="')
+				buf_push_f64_3(mut sb, f64(fill_col.a) / 255.0)
+			}
+			buf_push_str(mut sb, '" stroke="none" d="')
+			write_svgz_path_d(mut sb, poly, s, true)
+			buf_push_str(mut sb, '" />\n')
+		}
+		.hachure, .cross_hatch, .zigzag {
+			spacing_u := math.max(8.0, f64(width_u) * 3.5)
+			segs := compute_hachure_lines(poly, spacing_u, -41.0, fill_style == .cross_hatch,
+				fill_style == .zigzag)
+			if segs.len > 0 {
+				wpx := math.max(0.5, f64(width_u) * s * 0.65)
+				buf_push_str(mut sb, '    <path fill="none" stroke="')
+				buf_push_color_rgb(mut sb, fill_col)
+				if fill_col.a < 255 {
+					buf_push_str(mut sb, '" stroke-opacity="')
+					buf_push_f64_3(mut sb, f64(fill_col.a) / 255.0)
+				}
+				buf_push_str(mut sb, '" stroke-width="')
+				buf_push_f64_2(mut sb, wpx)
+				buf_push_str(mut sb, '" stroke-linecap="round" d="')
+				for si, sg in segs {
+					if si > 0 {
+						sb << ` `
+					}
+					sb << `M`
+					buf_push_f64_2(mut sb, f64(sg[0].x) * s)
+					sb << ` `
+					buf_push_f64_2(mut sb, f64(sg[0].y) * s)
+					buf_push_str(mut sb, ' L')
+					buf_push_f64_2(mut sb, f64(sg[1].x) * s)
+					sb << ` `
+					buf_push_f64_2(mut sb, f64(sg[1].y) * s)
+				}
+				buf_push_str(mut sb, '" />\n')
+			}
+		}
+		.none {}
+	}
+}
+
+fn write_svgz_arrowhead(mut sb []u8, tip Point, angle f64, size_u f64, kind ArrowheadKind, col ColorRGBA, paper_col ColorRGBA, width_u f32, s f64) {
+	if kind == .none {
+		return
+	}
+	ad := build_arrowhead_draw(tip, angle, size_u, kind)
+	wpx := math.max(0.5, f64(width_u) * s)
+	for st in ad.strokes {
+		write_svgz_stroked_path(mut sb, st, col, width_u, .solid, ColorRGBA{}, false, s)
+	}
+	for poly in ad.filled_polys {
+		write_svgz_stroked_path(mut sb, poly, col, width_u, .solid, col, true, s)
+	}
+	for poly in ad.outline_polys {
+		write_svgz_stroked_path(mut sb, poly, col, width_u, .solid, paper_col, true, s)
+	}
+	for c in ad.filled_circles {
+		buf_push_str(mut sb, '    <circle cx="')
+		buf_push_f64_2(mut sb, c[0] * s)
+		buf_push_str(mut sb, '" cy="')
+		buf_push_f64_2(mut sb, c[1] * s)
+		buf_push_str(mut sb, '" r="')
+		buf_push_f64_2(mut sb, c[2] * s)
+		buf_push_str(mut sb, '" fill="')
+		buf_push_color_rgb(mut sb, col)
+		buf_push_str(mut sb, '" stroke="')
+		buf_push_color_rgb(mut sb, col)
+		buf_push_str(mut sb, '" stroke-width="')
+		buf_push_f64_2(mut sb, wpx)
+		buf_push_str(mut sb, '" />\n')
+	}
+	for c in ad.outline_circles {
+		buf_push_str(mut sb, '    <circle cx="')
+		buf_push_f64_2(mut sb, c[0] * s)
+		buf_push_str(mut sb, '" cy="')
+		buf_push_f64_2(mut sb, c[1] * s)
+		buf_push_str(mut sb, '" r="')
+		buf_push_f64_2(mut sb, c[2] * s)
+		buf_push_str(mut sb, '" fill="')
+		buf_push_color_rgb(mut sb, paper_col)
+		buf_push_str(mut sb, '" stroke="')
+		buf_push_color_rgb(mut sb, col)
+		buf_push_str(mut sb, '" stroke-width="')
+		buf_push_f64_2(mut sb, wpx)
+		buf_push_str(mut sb, '" />\n')
+	}
+}
+
 fn export_write_svgz(doc &Document, out_path string, dpi f64, dark_override bool, light_override bool) bool {
 	if doc.pages.len == 0 {
 		return false
@@ -1225,21 +1386,71 @@ fn export_write_svgz(doc &Document, out_path string, dpi f64, dark_override bool
 			if data.len == 0 {
 				continue
 			}
+			mime := if im.mime_type.len > 0 { im.mime_type } else { 'image/png' }
+			ix := f64(im.x) * s
+			iy := f64(im.y) * s
+			iw := f64(im.w) * s
+			ih := f64(im.h) * s
+			if im.link.len > 0 {
+				buf_push_str(mut sb, '    <a xlink:href="')
+				buf_push_xml_escaped(mut sb, im.link)
+				buf_push_str(mut sb, '">\n')
+			}
 			buf_push_str(mut sb, '    <image id="img_${i + 1:03d}_${ni + 1}" x="')
-			buf_push_f64_2(mut sb, f64(im.x) * s)
+			buf_push_f64_2(mut sb, ix)
 			buf_push_str(mut sb, '" y="')
-			buf_push_f64_2(mut sb, f64(im.y) * s)
+			buf_push_f64_2(mut sb, iy)
 			buf_push_str(mut sb, '" width="')
-			buf_push_f64_2(mut sb, f64(im.w) * s)
+			buf_push_f64_2(mut sb, iw)
 			buf_push_str(mut sb, '" height="')
-			buf_push_f64_2(mut sb, f64(im.h) * s)
-			buf_push_str(mut sb, '" preserveAspectRatio="none" xlink:href="data:image/png;base64,')
+			buf_push_f64_2(mut sb, ih)
+			if im.alpha < 255 {
+				buf_push_str(mut sb, '" opacity="')
+				buf_push_f64_3(mut sb, f64(im.alpha) / 255.0)
+			}
+			sx := if im.scale_x < 0.0 { -1.0 } else { 1.0 }
+			sy := if im.scale_y < 0.0 { -1.0 } else { 1.0 }
+			if (im.rotation != 0.0 && im.rotation != 360.0) || sx != 1.0 || sy != 1.0 {
+				cx := ix + iw * 0.5
+				cy := iy + ih * 0.5
+				buf_push_str(mut sb, '" transform="translate(')
+				buf_push_f64_2(mut sb, cx)
+				sb << ` `
+				buf_push_f64_2(mut sb, cy)
+				sb << `)`
+				if im.rotation != 0.0 && im.rotation != 360.0 {
+					buf_push_str(mut sb, ' rotate(')
+					buf_push_f64_2(mut sb, f64(im.rotation))
+					sb << `)`
+				}
+				if sx != 1.0 || sy != 1.0 {
+					buf_push_str(mut sb, ' scale(')
+					buf_push_f64_1(mut sb, sx)
+					sb << ` `
+					buf_push_f64_1(mut sb, sy)
+					sb << `)`
+				}
+				buf_push_str(mut sb, ' translate(')
+				buf_push_f64_2(mut sb, -cx)
+				sb << ` `
+				buf_push_f64_2(mut sb, -cy)
+				sb << `)`
+			}
+			buf_push_str(mut sb, '" preserveAspectRatio="none" xlink:href="data:')
+			buf_push_str(mut sb, mime)
+			buf_push_str(mut sb, ';base64,')
 			buf_push_base64(mut sb, data)
 			buf_push_str(mut sb, '" />\n')
+			if im.link.len > 0 {
+				buf_push_str(mut sb, '    </a>\n')
+			}
 		}
 
 		// Strokes
 		for sk in pg.strokes {
+			if sk.fill_color.a > 0 && sk.points.len >= 3 {
+				write_svgz_fill(mut sb, sk.points, sk.fill_color, sk.fill_style, sk.width, s)
+			}
 			col := adapt_ink_color(sk.color, is_dark, light_override)
 			write_svgz_stroke(mut sb, sk.points, col, sk.width, s)
 		}
@@ -1247,31 +1458,71 @@ fn export_write_svgz(doc &Document, out_path string, dpi f64, dark_override bool
 		// Shapes
 		for sh in pg.shapes {
 			col := adapt_ink_color(sh.color, is_dark, light_override)
+			if sh.link.len > 0 {
+				buf_push_str(mut sb, '    <a xlink:href="')
+				buf_push_xml_escaped(mut sb, sh.link)
+				buf_push_str(mut sb, '">\n')
+			}
 			match sh.kind {
-				.line {
-					write_svgz_stroke(mut sb, [sh.p0, sh.p1], col, sh.width, s)
+				.line, .polyline {
+					pts := shape_path_points(&sh)
+					if pts.len >= 2 {
+						if sh.closed && sh.fill_color.a > 0 && pts.len >= 3 {
+							write_svgz_fill(mut sb, pts, sh.fill_color, sh.fill_style, sh.width,
+								s)
+						}
+						if sh.stroke_style != .solid || sh.closed {
+							write_svgz_stroked_path(mut sb, pts, col, sh.width, sh.stroke_style,
+								ColorRGBA{}, sh.closed, s)
+						} else {
+							write_svgz_stroke(mut sb, pts, col, sh.width, s)
+						}
+					}
 				}
 				.arrow {
-					write_svgz_stroke(mut sb, [sh.p0, sh.p1], col, sh.width, s)
-					ang := math.atan2(f64(sh.p1.y - sh.p0.y), f64(sh.p1.x - sh.p0.x))
-					h2 := f64(sh.width) * 4.5
-					head := if h2 > 8.0 { h2 } else { 8.0 }
-					spread := 0.45
-					head_pts := [
-						Point{f32(f64(sh.p1.x) - head * math.cos(ang - spread)), f32(f64(sh.p1.y) - head * math.sin(ang - spread))},
-						sh.p1,
-						Point{f32(f64(sh.p1.x) - head * math.cos(ang + spread)), f32(f64(sh.p1.y) - head * math.sin(ang + spread))},
-					]
-					write_svgz_stroke(mut sb, head_pts, col, sh.width, s)
+					pts := shape_path_points(&sh)
+					if pts.len >= 2 {
+						if sh.stroke_style != .solid {
+							write_svgz_stroked_path(mut sb, pts, col, sh.width, sh.stroke_style,
+								ColorRGBA{}, false, s)
+						} else {
+							write_svgz_stroke(mut sb, pts, col, sh.width, s)
+						}
+						s_ah, e_ah := shape_effective_arrowheads(&sh)
+						h2 := f64(sh.width) * 4.5
+						head := if h2 > 8.0 { h2 } else { 8.0 }
+						if s_ah != .none {
+							ang0 := math.atan2(f64(pts[0].y - pts[1].y), f64(pts[0].x - pts[1].x))
+							write_svgz_arrowhead(mut sb, pts[0], ang0, head, s_ah, col, paper_col,
+								sh.width, s)
+						}
+						if e_ah != .none {
+							last := pts[pts.len - 1]
+							prev := pts[pts.len - 2]
+							ang1 := math.atan2(f64(last.y - prev.y), f64(last.x - prev.x))
+							write_svgz_arrowhead(mut sb, last, ang1, head, e_ah, col, paper_col,
+								sh.width, s)
+						}
+					}
 				}
-				.ellipse {
-					pts := sample_ellipse_points(sh.x, sh.y, sh.w, sh.h, sh.rotation, 48)
-					write_svgz_stroke(mut sb, pts, col, sh.width, s)
+				.ellipse, .rectangle, .diamond {
+					poly := shape_outline_polygon(&sh)
+					if poly.len >= 3 {
+						if sh.fill_color.a > 0 && sh.fill_style != .none {
+							write_svgz_fill(mut sb, poly, sh.fill_color, sh.fill_style, sh.width,
+								s)
+						}
+						if sh.stroke_style != .solid {
+							write_svgz_stroked_path(mut sb, poly, col, sh.width, sh.stroke_style,
+								ColorRGBA{}, true, s)
+						} else {
+							write_svgz_stroke(mut sb, poly, col, sh.width, s)
+						}
+					}
 				}
-				.rectangle {
-					pts := sample_rect_points(sh.x, sh.y, sh.w, sh.h)
-					write_svgz_stroke(mut sb, pts, col, sh.width, s)
-				}
+			}
+			if sh.link.len > 0 {
+				buf_push_str(mut sb, '    </a>\n')
 			}
 		}
 
@@ -1282,17 +1533,85 @@ fn export_write_svgz(doc &Document, out_path string, dpi f64, dark_override bool
 			}
 			col := adapt_ink_color(tb.color, is_dark, light_override)
 			fpx := f64(if tb.font_size > 1.0 { tb.font_size } else { f32(14.0) }) * dpi / 72.0
+			lh_mult := if tb.line_height > 0.5 { f64(tb.line_height) } else { 1.25 }
+			line_h := fpx * lh_mult
+			tx_base := f64(tb.x) * s
+			tw_px := f64(if tb.w > 4.0 { tb.w } else { f32(400.0) }) * s
+			th_px := f64(if tb.h > 4.0 { tb.h } else { f32(40.0) }) * s
+			anchor := match tb.text_align {
+				.center { 'middle' }
+				.right { 'end' }
+				else { 'start' }
+			}
+			tx := match tb.text_align {
+				.center { tx_base + tw_px * 0.5 }
+				.right { tx_base + tw_px }
+				else { tx_base }
+			}
+			lines := tb.text.split_into_lines()
+			total_h := f64(lines.len) * line_h
+			mut ty := f64(tb.y) * s + fpx
+			if tb.vertical_align == .middle && th_px > total_h {
+				ty = f64(tb.y) * s + (th_px - total_h) * 0.5 + fpx * 0.85
+			} else if tb.vertical_align == .bottom && th_px > total_h {
+				ty = f64(tb.y) * s + (th_px - total_h) + fpx * 0.85
+			}
+			if tb.link.len > 0 {
+				buf_push_str(mut sb, '    <a xlink:href="')
+				buf_push_xml_escaped(mut sb, tb.link)
+				buf_push_str(mut sb, '">\n')
+			}
 			buf_push_str(mut sb, '    <text x="')
-			buf_push_f64_2(mut sb, f64(tb.x) * s)
+			buf_push_f64_2(mut sb, tx)
 			buf_push_str(mut sb, '" y="')
-			buf_push_f64_2(mut sb, f64(tb.y) * s + fpx)
+			buf_push_f64_2(mut sb, ty)
 			buf_push_str(mut sb, '" fill="')
 			buf_push_color_rgb(mut sb, col)
+			if col.a < 255 {
+				buf_push_str(mut sb, '" fill-opacity="')
+				buf_push_f64_3(mut sb, f64(col.a) / 255.0)
+			}
 			buf_push_str(mut sb, '" font-size="')
 			buf_push_f64_1(mut sb, fpx)
+			if tb.font_family.len > 0 {
+				buf_push_str(mut sb, '" font-family="')
+				buf_push_xml_escaped(mut sb, tb.font_family)
+			}
+			if anchor != 'start' {
+				buf_push_str(mut sb, '" text-anchor="')
+				buf_push_str(mut sb, anchor)
+			}
+			if tb.rotation != 0.0 && tb.rotation != 360.0 {
+				cx := tx_base + tw_px * 0.5
+				cy := f64(tb.y) * s + th_px * 0.5
+				buf_push_str(mut sb, '" transform="rotate(')
+				buf_push_f64_2(mut sb, f64(tb.rotation))
+				sb << ` `
+				buf_push_f64_2(mut sb, cx)
+				sb << ` `
+				buf_push_f64_2(mut sb, cy)
+				sb << `)`
+			}
 			buf_push_str(mut sb, '">')
-			buf_push_xml_escaped(mut sb, tb.text)
+			if lines.len <= 1 {
+				buf_push_xml_escaped(mut sb, tb.text)
+			} else {
+				for li, line in lines {
+					buf_push_str(mut sb, '<tspan x="')
+					buf_push_f64_2(mut sb, tx)
+					if li > 0 {
+						buf_push_str(mut sb, '" dy="')
+						buf_push_f64_2(mut sb, line_h)
+					}
+					buf_push_str(mut sb, '">')
+					buf_push_xml_escaped(mut sb, line)
+					buf_push_str(mut sb, '</tspan>')
+				}
+			}
 			buf_push_str(mut sb, '</text>\n')
+			if tb.link.len > 0 {
+				buf_push_str(mut sb, '    </a>\n')
+			}
 		}
 
 		buf_push_str(mut sb, '  </g>\n</svg>\n')
