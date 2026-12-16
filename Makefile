@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
-BIN    := build/scrvn2write
-ODIN   ?= odin
-LIBS   := -lzstd -lz -lcairo -lpoppler-glib -lgobject-2.0 -lglib-2.0
+BIN    := build/rawstroke
+V      ?= v
+VFLAGS := -prod -cc gcc -cflags "-O3 -march=native"
 
 .PHONY: all build test install clean
 
@@ -9,15 +9,15 @@ all: build
 
 build: $(BIN)
 
-$(BIN): src/*.odin
+$(BIN): src/*.v
 	@mkdir -p build
-	$(ODIN) build src -out:$(BIN) -o:speed -extra-linker-flags:"$(LIBS)"
+	$(V) $(VFLAGS) -o $(BIN) src
 
 test:
-	$(ODIN) test src -extra-linker-flags:"$(LIBS)"
+	$(V) test src
 
 install: build
-	install -Dm755 $(BIN) "$(PREFIX)/bin/scrvn2write"
+	install -Dm755 $(BIN) "$(PREFIX)/bin/rawstroke"
 
 clean:
 	rm -rf build
